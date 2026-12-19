@@ -4,8 +4,10 @@
 set -euo pipefail
 
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-USER_UNIT_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
-BIN_DIR="$HOME/.local/bin"
+REAL_HOME="$(getent passwd "$(id -un)" | cut -d: -f6 || true)"
+REAL_HOME="${REAL_HOME:-$HOME}"
+USER_UNIT_DIR="${XDG_CONFIG_HOME:-$REAL_HOME/.config}/systemd/user"
+BIN_DIR="$REAL_HOME/.local/bin"
 
 mkdir -p "$USER_UNIT_DIR" "$BIN_DIR"
 
