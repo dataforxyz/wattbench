@@ -116,6 +116,26 @@ def format_doctor(result: dict[str, Any], markdown: bool = False) -> str:
             else:
                 lines.append(f"  IRQ {irq['irq']:<6s} {irq['per_sec']:7.1f}/s  {irq['desc']}")
 
+    qcom = snap.get("qcom_stats", {})
+    if qcom.get("accessible") and qcom.get("stats"):
+        key_nodes = ("aosd", "cxsd", "ddr", "apss", "adsp", "cdsp")
+        qrows: list[tuple[str, int, float]] = []
+        for node in key_nodes:
+            sec = qcom["stats"].get(node, {}).get("global") or qcom["stats"].get(node, {}).get(node)
+            if sec and "count" in sec and "accumulated_duration" in sec:
+                # Qualcomm RPMh sleep stats use the 19.2 MHz XO arch timer
+                secs = sec["accumulated_duration"] / 19_200_000.0
+                qrows.append((node.upper(), sec["count"], secs))
+        if qrows:
+            lines.append("")
+            lines.append("### Qualcomm RPMh Sleep Stats (since boot)" if markdown else "Qualcomm RPMh Sleep Stats (since boot, 19.2 MHz ticks -> sec):")
+            for name, cnt, secs in qrows:
+                hrs = secs / 3600.0
+                if markdown:
+                    lines.append(f"- `{name}`: count={cnt}, accumulated={secs:.1f}s ({hrs:.2f}h)")
+                else:
+                    lines.append(f"  {name:<8s} count={cnt:<10d} accumulated={secs:10.1f}s ({hrs:5.2f}h)")
+
     return "\n".join(lines)
 
 
@@ -312,10 +332,25 @@ def format_report(rep: dict[str, Any], markdown: bool = False) -> str:
         for s in sleeps[:8]:
             hrs = s["duration_sec"] / 3600.0
             flag = " [SHORT WAKE!]" if s["suspicious_short_wake"] else ""
+            q_str = ""
+            if s.get("qcom_delta_json") and s["duration_sec"] > 0:
+                import json
+                try:
+                    qd = json.loads(s["qcom_delta_json"])
+                    parts = []
+                    for node in ("aosd", "cxsd", "ddr"):
+                        dsec = qd.get(node, {}).get("global") or qd.get(node, {}).get(node)
+                        if dsec and "accumulated_duration" in dsec:
+                            pct = min(100.0, (dsec["accumulated_duration"] / 19_200_000.0 / s["duration_sec"]) * 100.0)
+                            parts.append(f"{node.upper()}={pct:.0f}%")
+                    if parts:
+                        q_str = "  [" + " ".join(parts) + "]"
+                except (ValueError, TypeError):
+                    pass
             lines.append(
                 f"  {_fmt_ts(s['post_ts'])}  {hrs:5.2f}h ({s['mem_sleep'] or '-'})  "
                 f"lost {_fmt(s['energy_lost_mwh'], ' mWh', 0)}  "
-                f"{_fmt(s['avg_sleep_w'], ' W', 3)}  {_fmt(s['pct_per_hour'], '%/h', 2)}{flag}"
+                f"{_fmt(s['avg_sleep_w'], ' W', 3)}  {_fmt(s['pct_per_hour'], '%/h', 2)}{q_str}{flag}"
             )
 
     lines.append("")
