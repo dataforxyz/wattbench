@@ -1,0 +1,109 @@
+#!/usr/bin/env python3
+"""Switch internal laptop eDP panel between lowest (60 Hz) and highest (120 Hz)
+refresh rate for the current resolution on Hyprland 0.57+ (Omarchy).
+
+Usage:
+  omarchy-power-refresh power-saver   # drop internal panel to lowest Hz (e.g. 60 Hz)
+  omarchy-power-refresh balanced      # restore internal panel to highest Hz (e.g. 120 Hz)
+  omarchy-power-refresh performance   # restore internal panel to highest Hz (e.g. 120 Hz)
+  omarchy-power-refresh restore       # restore internal panel to highest Hz (e.g. 120 Hz)
+  omarchy-power-refresh status        # print current internal panel Hz (e.g. "60 Hz")
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import subprocess
+import sys
+from typing import Any
+
+
+MODE_RE = re.compile(r"^(\d+x\d+)@([0-9.]+)Hz$")
+
+
+def _run(cmd: list[str]) -> str:
+    proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    if proc.returncode != 0:
+        return ""
+    return proc.stdout.strip()
+
+
+def _find_internal_monitor() -> tuple[dict[str, Any] | None, int]:
+    raw = _run(["hyprctl", "monitors", "-j"])
+    if not raw:
+        return None, 0
+    try:
+        monitors = json.loads(raw)
+    except ValueError:
+        return None, 0
+    if not isinstance(monitors, list):
+        return None, 0
+
+    internal = None
+    for m in monitors:
+        name = str(m.get("name") or "")
+        if name.startswith(("eDP", "LVDS", "DSI")):
+            internal = m
+            break
+    return internal, len(monitors)
+
+
+def _pick_mode(monitor: dict[str, Any], low: bool) -> tuple[str, float] | None:
+    cur_size = f"{monitor.get('width')}x{monitor.get('height')}"
+    candidates: list[float] = []
+    for mode_str in monitor.get("availableModes") or []:
+        m = MODE_RE.match(str(mode_str))
+        if m and m.group(1) == cur_size:
+            candidates.append(float(m.group(2)))
+    if not candidates:
+        return None
+    target_rate = min(candidates) if low else max(candidates)
+    # Format cleanly: 60.00 -> 60, 59.94 -> 59.94
+    rate_str = f"{target_rate:.2f}".rstrip("0").rstrip(".")
+    return f"{cur_size}@{rate_str}", target_rate
+
+
+def main(argv: list[str]) -> int:
+    action = argv[1] if len(argv) > 1 else "status"
+    monitor, total_monitors = _find_internal_monitor()
+    if monitor is None:
+        return 0
+
+    cur_hz = float(monitor.get("refreshRate") or 0.0)
+    if action == "status":
+        print(f"{round(cur_hz)} Hz")
+        return 0
+
+    low = action in ("power-saver", "low", "60")
+    picked = _pick_mode(monitor, low=low)
+    if picked is None:
+        return 0
+    mode_str, target_hz = picked
+
+    # No-op if already within 0.5 Hz of target
+    if abs(cur_hz - target_hz) < 0.5:
+        print(f"{round(cur_hz)} Hz")
+        return 0
+
+    name = str(monitor["name"])
+    if not re.fullmatch(r"[A-Za-z0-9._-]+", name):
+        return 1
+
+    scale = monitor.get("scale", 1)
+    if total_monitors > 1:
+        pos = f"{int(monitor.get('x', 0))}x{int(monitor.get('y', 0))}"
+    else:
+        pos = "auto"
+
+    lua = (
+        f'hl.monitor({{ output = "{name}", mode = "{mode_str}", '
+        f'position = "{pos}", scale = {scale} }})'
+    )
+    subprocess.run(["hyprctl", "eval", lua], capture_output=True, text=True, check=False)
+    print(f"{round(target_hz)} Hz")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv))

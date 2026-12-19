@@ -67,7 +67,7 @@ def analyze_snapshot(
             "WARN",
             "display",
             f"Panel running at {hz:.0f} Hz with VRR disabled (backlight {display.get('backlight_pct')}%)",
-            "Test 60 Hz on battery (`hyprctl keyword monitor ...,@60,...`) and compare with `wattbench diff`.",
+            "Test 60 Hz on battery (`omarchy-power-refresh power-saver` or `hyprctl eval 'hl.monitor(...)'`) and compare with `wattbench diff`.",
         )
     elif hz:
         add(
