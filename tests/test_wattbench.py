@@ -1,0 +1,240 @@
+"""Unit tests for wattbench collectors, doctor, benchmark diffs, and storage."""
+
+from __future__ import annotations
+
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+from wattbench.bench import _cpuidle_residency, diff_runs
+from wattbench.collectors import (
+    _parse_qcom_stats_text,
+    collect_battery,
+    collect_cpuidle,
+    collect_pcie,
+    compute_interrupt_deltas,
+    compute_lifetime_heavy_processes,
+    compute_process_deltas,
+    read_interrupts,
+)
+from wattbench.doctor import analyze_snapshot
+from wattbench.formatting import format_diff, format_doctor, format_report
+from wattbench.storage import WattbenchStore
+
+
+class TestCollectorsAndDoctor(unittest.TestCase):
+    def test_qcom_negative_battery_power_normalized(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bat = root / "sys/class/power_supply/qcom-battmgr-bat"
+            bat.mkdir(parents=True)
+            (bat / "type").write_text("Battery\n")
+            (bat / "status").write_text("Discharging\n")
+            (bat / "capacity").write_text("60\n")
+            (bat / "power_now").write_text("-5500000\n")
+            (bat / "voltage_now").write_text("11750000\n")
+            (bat / "energy_now").write_text("33000000\n")
+            (bat / "energy_full").write_text("55000000\n")
+            (bat / "energy_full_design").write_text("52330000\n")
+
+            res = collect_battery(root)
+            self.assertTrue(res["present"])
+            self.assertEqual(res["discharge_w"], 5.5)
+            self.assertEqual(res["net_power_w"], -5.5)
+            self.assertEqual(res["est_hours_full"], 10.0)
+            self.assertEqual(res["est_hours_remaining"], 6.0)
+
+    def test_qcom_stats_parser(self) -> None:
+        sample = """
+AOSD
+  Count                : 42
+  Last Entered At      : 1000
+  Accumulated Duration : 987654321
+
+CXSD
+  Count                : 15
+  Accumulated Duration : 123456789
+"""
+        parsed = _parse_qcom_stats_text(sample)
+        self.assertEqual(parsed["aosd"]["count"], 42)
+        self.assertEqual(parsed["aosd"]["accumulated_duration"], 987654321)
+        self.assertEqual(parsed["cxsd"]["count"], 15)
+
+    def test_cpuidle_and_residency(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for cpu in ("cpu0", "cpu1"):
+                s0 = root / f"sys/devices/system/cpu/{cpu}/cpuidle/state0"
+                s1 = root / f"sys/devices/system/cpu/{cpu}/cpuidle/state1"
+                s0.mkdir(parents=True)
+                s1.mkdir(parents=True)
+                (s0 / "name").write_text("WFI\n")
+                (s0 / "desc").write_text("ARM WFI\n")
+                (s0 / "time").write_text("1000000\n")
+                (s0 / "usage").write_text("100\n")
+                (s1 / "name").write_text("cpu-sleep-0\n")
+                (s1 / "desc").write_text("ret\n")
+                (s1 / "time").write_text("8000000\n")
+                (s1 / "usage").write_text("200\n")
+
+            before = collect_cpuidle(root)
+            self.assertEqual(before["cpu_count"], 2)
+
+            after = {
+                "cpu_count": 2,
+                "states": [
+                    {"name": "WFI", "desc": "ARM WFI", "time_us": 4_000_000, "usage": 300},
+                    {"name": "cpu-sleep-0", "desc": "ret", "time_us": 30_000_000, "usage": 600},
+                ],
+            }
+            res = _cpuidle_residency(before, after, elapsed_sec=10.0)
+            # 2 CPUs * 10s = 20_000_000 us total; WFI delta = 2M (10%), sleep delta = 14M (70%), active = 20%
+            by_name = {r["name"]: r["residency_pct"] for r in res}
+            self.assertEqual(by_name["WFI"], 10.0)
+            self.assertEqual(by_name["cpu-sleep-0"], 70.0)
+            self.assertEqual(by_name["ACTIVE (C0)"], 20.0)
+
+    def test_pcie_aspm_and_doctor_findings(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            aspm = root / "sys/module/pcie_aspm/parameters"
+            aspm.mkdir(parents=True)
+            (aspm / "policy").write_text("[default] performance powersave powersupersave\n")
+            dev = root / "sys/bus/pci/devices/0004:01:00.0/power"
+            dev.mkdir(parents=True)
+            (dev / "control").write_text("on\n")
+            (dev / "runtime_status").write_text("active\n")
+
+            pcie = collect_pcie(root)
+            self.assertEqual(pcie["aspm_policy"], "default")
+            self.assertEqual(len(pcie["devices"]), 1)
+
+            snap = {
+                "system": {"model": "SL7", "kernel": "7.3.6", "arch": "aarch64", "os_pretty": "Omarchy", "is_qualcomm_x1e": True, "power_profile": "power-saver"},
+                "battery": {"present": True, "status": "Discharging", "capacity_pct": 60, "discharge_w": 5.5, "energy_full_wh": 55.0, "est_hours_full": 10.0},
+                "display": {"primary_refresh_hz": 120.0, "backlight_pct": 40.0, "monitors": [{"vrr": False}]},
+                "pcie": pcie,
+                "wifi": [{"interface": "wlP4p1s0", "operstate": "up", "power_save": False}],
+                "usb_pm": {"total_devices": 6, "forced_on": []},
+                "cpuidle": {"states": [{"name": "WFI", "desc": "ARM WFI"}, {"name": "cpu-sleep-0", "desc": "ret"}]},
+                "qcom_stats": {"accessible": False},
+                "gpu_devfreq": [{"name": "3d00000.gpu", "cur_mhz": 300.0, "runtime_active_ms": 1000, "runtime_suspended_ms": 9000}],
+                "video": {"hw_decoders": ["/dev/video0 (Iris Decoder)"]},
+                "thermals": {"max_fan_rpm": 0, "temps_c": {}},
+            }
+            lifetime = [{"pid": 1251, "comm": "v4l2-relayd", "avg_cpu_pct": 11.1, "uptime_hours": 26.8}]
+            doc = analyze_snapshot(snap, lifetime_procs=lifetime)
+            areas = {f["area"]: f["severity"] for f in doc["findings"]}
+            self.assertEqual(areas["display"], "WARN")
+            self.assertEqual(areas["wifi"], "WARN")
+            self.assertEqual(areas["pcie-aspm"], "WARN")
+            self.assertEqual(areas["pcie-pm"], "WARN")
+            self.assertEqual(areas["daemon-leak"], "WARN")
+            md = format_doctor(doc, markdown=True)
+            self.assertIn("v4l2-relayd", md)
+
+    def test_proc_and_irq_deltas(self) -> None:
+        before = {10: ("v4l2-relayd", 100, 50), 20: ("idle", 10, 50)}
+        after = {10: ("v4l2-relayd", 150, 50), 20: ("idle", 10, 50)}
+        deltas = compute_process_deltas(before, after, elapsed_sec=10.0, clk_tck=100)
+        self.assertEqual(deltas[0]["comm"], "v4l2-relayd")
+        self.assertEqual(deltas[0]["cpu_pct"], 5.0)
+
+        heavy = compute_lifetime_heavy_processes(uptime_sec=10000.0, procs={10: ("v4l2-relayd", 100000, 0)}, clk_tck=100)
+        self.assertEqual(heavy[0]["avg_cpu_pct"], 10.0)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "proc").mkdir()
+            (root / "proc/interrupts").write_text("           CPU0       CPU1\n 10:        100        200   GICv3  arch_timer\n")
+            i1 = read_interrupts(root)
+            (root / "proc/interrupts").write_text("           CPU0       CPU1\n 10:        250        350   GICv3  arch_timer\n")
+            i2 = read_interrupts(root)
+            d = compute_interrupt_deltas(i1, i2, elapsed_sec=10.0)
+            self.assertEqual(d["total_per_sec"], 30.0)
+
+
+class TestStorageAndDiff(unittest.TestCase):
+    def test_store_runs_diff_and_sleep_sessions(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "test.db"
+            with WattbenchStore(db) as store:
+                run_a = {
+                    "created_at": 1000.0,
+                    "label": "baseline-120hz",
+                    "scenario": "idle",
+                    "notes": "stock",
+                    "environment": {
+                        "model": "SL7", "kernel": "7.3.6", "os_version": "4.6.1",
+                        "power_profile": "power-saver", "brightness_pct": 40.0,
+                        "refresh_hz": 120.0, "wifi_power_save": False,
+                        "aspm_policy": "default", "pcie_forced_on_count": 2, "max_fan_rpm": 0,
+                    },
+                    "summary": {
+                        "duration_sec": 60.0, "samples_count": 30, "median_w": 5.5,
+                        "mean_w": 5.6, "p10_w": 5.1, "p90_w": 6.0, "energy_full_wh": 55.0,
+                        "est_hours_full": 10.0, "irq_per_sec": 800.0, "gpu_suspended_pct": 70.0,
+                    },
+                    "cpuidle_residency": [{"name": "ACTIVE (C0)", "residency_pct": 12.0}, {"name": "cpu-sleep-0", "residency_pct": 80.0}],
+                    "top_procs": [{"comm": "v4l2-relayd", "cpu_pct": 11.0}],
+                }
+                run_b = {
+                    "created_at": 2000.0,
+                    "label": "60hz-no-relayd",
+                    "scenario": "idle",
+                    "notes": "60hz + stopped relayd",
+                    "environment": {
+                        "model": "SL7", "kernel": "7.3.6", "os_version": "4.6.1",
+                        "power_profile": "power-saver", "brightness_pct": 40.0,
+                        "refresh_hz": 60.0, "wifi_power_save": True,
+                        "aspm_policy": "powersave", "pcie_forced_on_count": 0, "max_fan_rpm": 0,
+                    },
+                    "summary": {
+                        "duration_sec": 60.0, "samples_count": 30, "median_w": 3.5,
+                        "mean_w": 3.6, "p10_w": 3.2, "p90_w": 3.9, "energy_full_wh": 55.0,
+                        "est_hours_full": 15.71, "irq_per_sec": 300.0, "gpu_suspended_pct": 92.0,
+                    },
+                    "cpuidle_residency": [{"name": "ACTIVE (C0)", "residency_pct": 3.0}, {"name": "cpu-sleep-0", "residency_pct": 94.0}],
+                    "top_procs": [{"comm": "Hyprland", "cpu_pct": 1.2}],
+                }
+                id_a = store.save_run(run_a)
+                id_b = store.save_run(run_b)
+
+                loaded_a = store.get_run(str(id_a))
+                loaded_b = store.get_run("60hz-no-relayd")
+                self.assertIsNotNone(loaded_a)
+                self.assertIsNotNone(loaded_b)
+
+                d = diff_runs(loaded_a, loaded_b)
+                self.assertEqual(d["metrics"]["median_w"]["delta"], -2.0)
+                self.assertEqual(d["metrics"]["est_hours_full"]["delta"], 5.71)
+                md = format_diff(d, markdown=True)
+                self.assertIn("-2.00 W", md)
+                self.assertIn("+5.7 h", md)
+
+                # Test sleep session tracking
+                now = time.time()
+                store.record_sleep_pre({
+                    "timestamp": now - 3600.0,
+                    "system": {"kernel": "7.3.6", "mem_sleep": "deep"},
+                    "battery": {"capacity_pct": 80, "energy_now_wh": 44.0},
+                    "qcom_stats": {"accessible": True, "stats": {"soc": {"aosd": {"count": 10}}}},
+                })
+                sleep_res = store.record_sleep_post({
+                    "timestamp": now,
+                    "system": {"kernel": "7.3.6", "mem_sleep": "deep"},
+                    "battery": {"capacity_pct": 79, "energy_now_wh": 43.7},
+                    "qcom_stats": {"accessible": True, "stats": {"soc": {"aosd": {"count": 11}}}},
+                })
+                self.assertIsNotNone(sleep_res)
+                self.assertEqual(sleep_res["avg_sleep_w"], 0.3)
+                self.assertFalse(sleep_res["suspicious_short_wake"])
+
+                rep = store.query_report(days=30)
+                txt = format_report(rep, markdown=False)
+                self.assertIn("0.300 W", txt)
+
+
+if __name__ == "__main__":
+    unittest.main()

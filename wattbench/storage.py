@@ -1,0 +1,378 @@
+"""SQLite persistence for wattbench runs, passive samples, and sleep sessions."""
+
+from __future__ import annotations
+
+import json
+import os
+import sqlite3
+import time
+from pathlib import Path
+from typing import Any
+
+
+def default_db_path() -> Path:
+    env_db = os.environ.get("WATTBENCH_DB")
+    if env_db:
+        return Path(env_db).expanduser()
+    xdg = os.environ.get("XDG_DATA_HOME")
+    base = Path(xdg).expanduser() if xdg else Path.home() / ".local/share"
+    return base / "wattbench/wattbench.db"
+
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    created_at REAL NOT NULL,
+    label TEXT NOT NULL,
+    scenario TEXT NOT NULL,
+    notes TEXT,
+    kernel TEXT,
+    os_version TEXT,
+    model TEXT,
+    duration_sec REAL,
+    samples_count INTEGER,
+    median_w REAL,
+    mean_w REAL,
+    p10_w REAL,
+    p90_w REAL,
+    energy_full_wh REAL,
+    est_hours_full REAL,
+    brightness_pct REAL,
+    refresh_hz REAL,
+    power_profile TEXT,
+    wifi_ps INTEGER,
+    aspm_policy TEXT,
+    irq_per_sec REAL,
+    gpu_suspended_pct REAL,
+    data_json TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS samples (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts REAL NOT NULL,
+    kernel TEXT,
+    status TEXT,
+    capacity_pct INTEGER,
+    discharge_w REAL,
+    net_power_w REAL,
+    energy_now_wh REAL,
+    energy_full_wh REAL,
+    brightness_pct REAL,
+    refresh_hz REAL,
+    power_profile TEXT,
+    max_fan_rpm INTEGER,
+    cpu_max_temp_c REAL,
+    extra_json TEXT
+);
+
+CREATE TABLE IF NOT EXISTS sleep_state (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    pre_ts REAL,
+    kernel TEXT,
+    mem_sleep TEXT,
+    capacity_pct INTEGER,
+    energy_wh REAL,
+    qcom_stats_json TEXT
+);
+
+CREATE TABLE IF NOT EXISTS sleep_sessions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    pre_ts REAL NOT NULL,
+    post_ts REAL NOT NULL,
+    duration_sec REAL NOT NULL,
+    kernel TEXT,
+    mem_sleep TEXT,
+    cap_pre INTEGER,
+    cap_post INTEGER,
+    energy_pre_wh REAL,
+    energy_post_wh REAL,
+    energy_lost_mwh REAL,
+    avg_sleep_w REAL,
+    pct_per_hour REAL,
+    suspicious_short_wake INTEGER NOT NULL DEFAULT 0,
+    qcom_delta_json TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_runs_created ON runs(created_at);
+CREATE INDEX IF NOT EXISTS idx_runs_label ON runs(label);
+CREATE INDEX IF NOT EXISTS idx_samples_ts ON samples(ts);
+CREATE INDEX IF NOT EXISTS idx_sleep_post_ts ON sleep_sessions(post_ts);
+"""
+
+
+class WattbenchStore:
+    def __init__(self, db_path: Path | None = None) -> None:
+        self.db_path = db_path or default_db_path()
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self.conn = sqlite3.connect(self.db_path)
+        self.conn.row_factory = sqlite3.Row
+        self.conn.executescript(SCHEMA)
+        self.conn.commit()
+
+    def close(self) -> None:
+        self.conn.close()
+
+    def __enter__(self) -> WattbenchStore:
+        return self
+
+    def __exit__(self, *args: object) -> None:
+        self.close()
+
+    def save_run(self, run: dict[str, Any]) -> int:
+        summary = run["summary"]
+        env = run["environment"]
+        cur = self.conn.execute(
+            """
+            INSERT INTO runs (
+                created_at, label, scenario, notes, kernel, os_version, model,
+                duration_sec, samples_count, median_w, mean_w, p10_w, p90_w,
+                energy_full_wh, est_hours_full, brightness_pct, refresh_hz,
+                power_profile, wifi_ps, aspm_policy, irq_per_sec, gpu_suspended_pct,
+                data_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                run["created_at"],
+                run["label"],
+                run["scenario"],
+                run.get("notes", ""),
+                env.get("kernel"),
+                env.get("os_version"),
+                env.get("model"),
+                summary.get("duration_sec"),
+                summary.get("samples_count"),
+                summary.get("median_w"),
+                summary.get("mean_w"),
+                summary.get("p10_w"),
+                summary.get("p90_w"),
+                summary.get("energy_full_wh"),
+                summary.get("est_hours_full"),
+                env.get("brightness_pct"),
+                env.get("refresh_hz"),
+                env.get("power_profile"),
+                1 if env.get("wifi_power_save") is True else (0 if env.get("wifi_power_save") is False else None),
+                env.get("aspm_policy"),
+                summary.get("irq_per_sec"),
+                summary.get("gpu_suspended_pct"),
+                json.dumps(run),
+            ),
+        )
+        self.conn.commit()
+        return int(cur.lastrowid)
+
+    def list_runs(self, limit: int = 20) -> list[dict[str, Any]]:
+        rows = self.conn.execute(
+            """
+            SELECT id, created_at, label, scenario, notes, kernel, median_w, mean_w,
+                   est_hours_full, brightness_pct, refresh_hz, power_profile,
+                   wifi_ps, aspm_policy, irq_per_sec, gpu_suspended_pct, duration_sec
+            FROM runs
+            ORDER BY created_at DESC
+            LIMIT ?
+            """,
+            (limit,),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+    def get_run(self, ref: str) -> dict[str, Any] | None:
+        """Resolve a run by numeric ID or most recent matching label."""
+        row = None
+        if ref.isdigit():
+            row = self.conn.execute("SELECT id, data_json FROM runs WHERE id = ?", (int(ref),)).fetchone()
+        if row is None:
+            row = self.conn.execute(
+                "SELECT id, data_json FROM runs WHERE label = ? ORDER BY created_at DESC LIMIT 1",
+                (ref,),
+            ).fetchone()
+        if row is None:
+            return None
+        data = json.loads(row["data_json"])
+        data["id"] = row["id"]
+        return data
+
+    def save_sample(self, snap: dict[str, Any]) -> int:
+        bat = snap.get("battery", {})
+        sys_info = snap.get("system", {})
+        disp = snap.get("display", {})
+        therm = snap.get("thermals", {})
+        extra = {
+            "aspm_policy": snap.get("pcie", {}).get("aspm_policy"),
+            "wifi": snap.get("wifi", []),
+            "gpu_devfreq": snap.get("gpu_devfreq", []),
+        }
+        cur = self.conn.execute(
+            """
+            INSERT INTO samples (
+                ts, kernel, status, capacity_pct, discharge_w, net_power_w,
+                energy_now_wh, energy_full_wh, brightness_pct, refresh_hz,
+                power_profile, max_fan_rpm, cpu_max_temp_c, extra_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                snap.get("timestamp", time.time()),
+                sys_info.get("kernel"),
+                bat.get("status"),
+                bat.get("capacity_pct"),
+                bat.get("discharge_w"),
+                bat.get("net_power_w"),
+                bat.get("energy_now_wh"),
+                bat.get("energy_full_wh"),
+                disp.get("backlight_pct"),
+                disp.get("primary_refresh_hz"),
+                sys_info.get("power_profile"),
+                therm.get("max_fan_rpm"),
+                therm.get("temps_c", {}).get("cpu_max"),
+                json.dumps(extra),
+            ),
+        )
+        self.conn.commit()
+        return int(cur.lastrowid)
+
+    def record_sleep_pre(self, snap: dict[str, Any]) -> None:
+        bat = snap.get("battery", {})
+        sys_info = snap.get("system", {})
+        self.conn.execute(
+            """
+            INSERT INTO sleep_state (id, pre_ts, kernel, mem_sleep, capacity_pct, energy_wh, qcom_stats_json)
+            VALUES (1, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET
+                pre_ts = excluded.pre_ts,
+                kernel = excluded.kernel,
+                mem_sleep = excluded.mem_sleep,
+                capacity_pct = excluded.capacity_pct,
+                energy_wh = excluded.energy_wh,
+                qcom_stats_json = excluded.qcom_stats_json
+            """,
+            (
+                snap.get("timestamp", time.time()),
+                sys_info.get("kernel"),
+                sys_info.get("mem_sleep"),
+                bat.get("capacity_pct"),
+                bat.get("energy_now_wh"),
+                json.dumps(snap.get("qcom_stats", {})),
+            ),
+        )
+        self.conn.commit()
+
+    def record_sleep_post(self, snap: dict[str, Any]) -> dict[str, Any] | None:
+        row = self.conn.execute("SELECT * FROM sleep_state WHERE id = 1").fetchone()
+        if not row or row["pre_ts"] is None:
+            return None
+
+        post_ts = snap.get("timestamp", time.time())
+        pre_ts = float(row["pre_ts"])
+        duration_sec = max(0.0, post_ts - pre_ts)
+        bat = snap.get("battery", {})
+        energy_pre = row["energy_wh"]
+        energy_post = bat.get("energy_now_wh")
+        cap_pre = row["capacity_pct"]
+        cap_post = bat.get("capacity_pct")
+
+        energy_lost_mwh = None
+        avg_sleep_w = None
+        if energy_pre is not None and energy_post is not None:
+            energy_lost_mwh = round((energy_pre - energy_post) * 1000.0, 2)
+            if duration_sec >= 10.0:
+                avg_sleep_w = round((energy_pre - energy_post) / (duration_sec / 3600.0), 3)
+
+        pct_per_hour = None
+        if cap_pre is not None and cap_post is not None and duration_sec >= 60.0:
+            pct_per_hour = round((cap_pre - cap_post) / (duration_sec / 3600.0), 2)
+
+        suspicious = 1 if duration_sec < 120.0 else 0
+
+        qcom_delta = _diff_qcom_stats(
+            json.loads(row["qcom_stats_json"] or "{}"),
+            snap.get("qcom_stats", {}),
+        )
+
+        self.conn.execute(
+            """
+            INSERT INTO sleep_sessions (
+                pre_ts, post_ts, duration_sec, kernel, mem_sleep,
+                cap_pre, cap_post, energy_pre_wh, energy_post_wh,
+                energy_lost_mwh, avg_sleep_w, pct_per_hour,
+                suspicious_short_wake, qcom_delta_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                pre_ts,
+                post_ts,
+                duration_sec,
+                row["kernel"],
+                row["mem_sleep"],
+                cap_pre,
+                cap_post,
+                energy_pre,
+                energy_post,
+                energy_lost_mwh,
+                avg_sleep_w,
+                pct_per_hour,
+                suspicious,
+                json.dumps(qcom_delta),
+            ),
+        )
+        self.conn.execute("DELETE FROM sleep_state WHERE id = 1")
+        self.conn.commit()
+        return {
+            "duration_sec": round(duration_sec, 1),
+            "energy_lost_mwh": energy_lost_mwh,
+            "avg_sleep_w": avg_sleep_w,
+            "pct_per_hour": pct_per_hour,
+            "suspicious_short_wake": bool(suspicious),
+            "qcom_delta": qcom_delta,
+        }
+
+    def query_report(self, days: int = 30) -> dict[str, Any]:
+        cutoff = time.time() - (days * 86400.0)
+
+        sample_rows = self.conn.execute(
+            """
+            SELECT kernel, discharge_w, energy_full_wh, brightness_pct, refresh_hz
+            FROM samples
+            WHERE ts >= ? AND status = 'Discharging' AND discharge_w IS NOT NULL AND discharge_w > 0.05
+            ORDER BY ts ASC
+            """,
+            (cutoff,),
+        ).fetchall()
+
+        by_kernel: dict[str, list[dict[str, Any]]] = {}
+        for r in sample_rows:
+            by_kernel.setdefault(r["kernel"] or "unknown", []).append(dict(r))
+
+        sleep_rows = self.conn.execute(
+            """
+            SELECT * FROM sleep_sessions
+            WHERE post_ts >= ?
+            ORDER BY post_ts DESC
+            """,
+            (cutoff,),
+        ).fetchall()
+
+        runs = self.list_runs(limit=15)
+
+        return {
+            "days": days,
+            "awake_by_kernel": by_kernel,
+            "sleep_sessions": [dict(r) for r in sleep_rows],
+            "recent_runs": runs,
+        }
+
+
+def _diff_qcom_stats(before: dict[str, Any], after: dict[str, Any]) -> dict[str, Any]:
+    if not (before.get("accessible") and after.get("accessible")):
+        return {}
+    out: dict[str, Any] = {}
+    b_stats = before.get("stats", {})
+    a_stats = after.get("stats", {})
+    for fname, sections in a_stats.items():
+        b_sections = b_stats.get(fname, {})
+        for sec, metrics in sections.items():
+            b_metrics = b_sections.get(sec, {})
+            sec_delta: dict[str, int] = {}
+            for k, v in metrics.items():
+                if k in b_metrics:
+                    sec_delta[k] = v - b_metrics[k]
+            if sec_delta:
+                out.setdefault(fname, {})[sec] = sec_delta
+    return out

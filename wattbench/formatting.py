@@ -1,0 +1,324 @@
+"""Terminal and shareable GitHub Markdown formatters for wattbench."""
+
+from __future__ import annotations
+
+import datetime as dt
+import statistics
+from typing import Any
+
+
+def _fmt_ts(ts: float | None) -> str:
+    if not ts:
+        return "-"
+    return dt.datetime.fromtimestamp(ts).strftime("%Y-%m-%d %H:%M")
+
+
+def _fmt(val: Any, suffix: str = "", prec: int = 2) -> str:
+    if val is None:
+        return "-"
+    if isinstance(val, bool):
+        return "on" if val else "off"
+    if isinstance(val, float):
+        return f"{val:.{prec}f}{suffix}"
+    return f"{val}{suffix}"
+
+
+def _fmt_signed(val: float | None, suffix: str = "", prec: int = 2) -> str:
+    if val is None:
+        return "-"
+    sign = "+" if val > 0 else ""
+    return f"{sign}{val:.{prec}f}{suffix}"
+
+
+def format_doctor(result: dict[str, Any], markdown: bool = False) -> str:
+    snap = result["snapshot"]
+    sys_info = snap["system"]
+    bat = snap["battery"]
+    disp = snap["display"]
+    lines: list[str] = []
+
+    header = f"wattbench doctor — {sys_info.get('model')} ({sys_info.get('kernel')})"
+    if markdown:
+        lines.append(f"## {header}")
+        lines.append("")
+        lines.append("| Metric | Value |")
+        lines.append("|---|---|")
+        lines.append(f"| OS | {sys_info.get('os_pretty')} ({sys_info.get('os_version') or '-'}) |")
+        lines.append(f"| Battery | {_fmt(bat.get('capacity_pct'), '%', 0)} ({bat.get('status')}) — {_fmt(bat.get('discharge_w'), ' W')} |")
+        lines.append(f"| Full Capacity | {_fmt(bat.get('energy_full_wh'), ' Wh')} (est. {_fmt(bat.get('est_hours_full'), ' h', 1)} at current draw) |")
+        lines.append(f"| Display | {_fmt(disp.get('primary_refresh_hz'), ' Hz', 0)} @ {_fmt(disp.get('backlight_pct'), '%', 0)} backlight |")
+        lines.append(f"| Power Profile | `{sys_info.get('power_profile') or '-'}` |")
+        lines.append(f"| PCIe ASPM | `{snap['pcie'].get('aspm_policy') or '-'}` |")
+        lines.append(f"| IRQ rate | {_fmt(result.get('irq_delta', {}).get('total_per_sec'), ' /s', 1)} |")
+        lines.append("")
+        lines.append("### Findings")
+        lines.append("")
+        lines.append("| Status | Area | Finding | Next Step |")
+        lines.append("|---|---|---|---|")
+        for f in result["findings"]:
+            lines.append(f"| **{f['severity']}** | `{f['area']}` | {f['summary']} | {f['suggestion'] or '-'} |")
+    else:
+        lines.append(header)
+        lines.append("=" * len(header))
+        lines.append(
+            f"OS:       {sys_info.get('os_pretty')} ({sys_info.get('os_version') or '-'}) | Arch: {sys_info.get('arch')}"
+        )
+        if bat.get("present"):
+            lines.append(
+                f"Battery:  {bat.get('status')} {bat.get('capacity_pct')}% | "
+                f"Draw: {_fmt(bat.get('discharge_w'), ' W')} | "
+                f"Pack: {_fmt(bat.get('energy_now_wh'), ' Wh')} / {_fmt(bat.get('energy_full_wh'), ' Wh')} | "
+                f"Est full: {_fmt(bat.get('est_hours_full'), ' h', 1)}"
+            )
+        lines.append(
+            f"Display:  {_fmt(disp.get('primary_refresh_hz'), ' Hz', 0)} | "
+            f"Backlight: {_fmt(disp.get('backlight_pct'), '%', 0)} | "
+            f"Profile: {sys_info.get('power_profile') or '-'} | "
+            f"Fan: {snap['thermals'].get('max_fan_rpm', 0)} RPM"
+        )
+        lines.append("")
+        lines.append("Watt Budget (for your actual full capacity):")
+        budget_parts = [f"{b['target_hours']}h <= {b['max_avg_watts']:.2f}W" for b in result["watt_budget"]]
+        lines.append("  " + " | ".join(budget_parts))
+        lines.append("")
+        lines.append("Findings:")
+        for f in result["findings"]:
+            tag = f"[{f['severity']:4s}]"
+            lines.append(f"  {tag} ({f['area']}) {f['summary']}")
+            if f["suggestion"]:
+                lines.append(f"         -> {f['suggestion']}")
+
+    if result.get("lifetime_procs"):
+        lines.append("")
+        lines.append("### Long-Running High-CPU Processes" if markdown else "Long-running high-CPU processes (>5m uptime):")
+        for p in result["lifetime_procs"][:6]:
+            if markdown:
+                lines.append(f"- `{p['comm']}` (PID {p['pid']}): **{p['avg_cpu_pct']:.1f}%** avg over {p['uptime_hours']:.1f}h")
+            else:
+                lines.append(f"  {p['comm']:<20s} PID {p['pid']:<8d} avg {p['avg_cpu_pct']:5.1f}% over {p['uptime_hours']:5.1f}h")
+
+    if result.get("live_procs"):
+        lines.append("")
+        lines.append("### Top Live CPU Consumers" if markdown else "Top live CPU consumers (sample window):")
+        for p in result["live_procs"][:6]:
+            if markdown:
+                lines.append(f"- `{p['comm']}` (PID {p['pid']}): {p['cpu_pct']:.1f}%")
+            else:
+                lines.append(f"  {p['comm']:<20s} PID {p['pid']:<8d} {p['cpu_pct']:5.1f}%")
+
+    if result.get("irq_delta", {}).get("top"):
+        tot = result["irq_delta"].get("total_per_sec", 0.0)
+        lines.append("")
+        lines.append(f"### Interrupts ({tot:.1f}/s)" if markdown else f"Top interrupts ({tot:.1f}/s total):")
+        for irq in result["irq_delta"]["top"][:5]:
+            if markdown:
+                lines.append(f"- IRQ `{irq['irq']}` ({irq['desc']}): {irq['per_sec']:.1f}/s")
+            else:
+                lines.append(f"  IRQ {irq['irq']:<6s} {irq['per_sec']:7.1f}/s  {irq['desc']}")
+
+    return "\n".join(lines)
+
+
+def format_run(run: dict[str, Any], markdown: bool = False) -> str:
+    s = run["summary"]
+    e = run["environment"]
+    rid = run.get("id", "?")
+    lines: list[str] = []
+
+    title = f"Run #{rid}: {run['label']} ({run['scenario']})"
+    if markdown:
+        lines.append(f"### {title}")
+        lines.append("")
+        lines.append("| Metric | Value |")
+        lines.append("|---|---|")
+        lines.append(f"| Model / Kernel | {e.get('model')} / `{e.get('kernel')}` |")
+        lines.append(f"| Duration | {_fmt(s.get('duration_sec'), ' s', 1)} ({s.get('samples_count')} samples) |")
+        lines.append(f"| Median / Mean Power | **{_fmt(s.get('median_w'), ' W')}** / {_fmt(s.get('mean_w'), ' W')} (p10={_fmt(s.get('p10_w'), 'W')}, p90={_fmt(s.get('p90_w'), 'W')}) |")
+        lines.append(f"| Est. Full Battery Life | **{_fmt(s.get('est_hours_full'), ' h', 1)}** (on {_fmt(s.get('energy_full_wh'), ' Wh')}) |")
+        lines.append(f"| Display | {_fmt(e.get('refresh_hz'), ' Hz', 0)} @ {_fmt(e.get('brightness_pct'), '%', 0)} |")
+        lines.append(f"| Profile / Wi-Fi PS / ASPM | `{e.get('power_profile')}` / `{_fmt(e.get('wifi_power_save'))}` / `{e.get('aspm_policy')}` |")
+        lines.append(f"| GPU Runtime Suspended | {_fmt(s.get('gpu_suspended_pct'), '%', 1)} |")
+        lines.append(f"| Interrupts | {_fmt(s.get('irq_per_sec'), ' /s', 1)} |")
+    else:
+        lines.append(title)
+        lines.append("=" * len(title))
+        lines.append(f"System:   {e.get('model')} | Kernel {e.get('kernel')} | {e.get('os_pretty')} {e.get('os_version') or ''}")
+        lines.append(
+            f"Power:    median {_fmt(s.get('median_w'), ' W')} | mean {_fmt(s.get('mean_w'), ' W')} | "
+            f"p10 {_fmt(s.get('p10_w'), ' W')} | p90 {_fmt(s.get('p90_w'), ' W')} | "
+            f"est full: {_fmt(s.get('est_hours_full'), ' h', 1)}"
+        )
+        lines.append(
+            f"Config:   {_fmt(e.get('refresh_hz'), ' Hz', 0)} @ {_fmt(e.get('brightness_pct'), '%', 0)} | "
+            f"profile={e.get('power_profile')} | wifi_ps={_fmt(e.get('wifi_power_save'))} | "
+            f"aspm={e.get('aspm_policy')} | pci_on={e.get('pcie_forced_on_count')}"
+        )
+        lines.append(
+            f"Activity: GPU suspended {_fmt(s.get('gpu_suspended_pct'), '%', 1)} | "
+            f"IRQs {_fmt(s.get('irq_per_sec'), '/s', 1)} | "
+            f"Fan {e.get('max_fan_rpm')} RPM"
+        )
+
+    if run.get("cpuidle_residency"):
+        lines.append("")
+        lines.append("**CPU Idle Residency:**" if markdown else "CPU Idle Residency:")
+        for st in run["cpuidle_residency"]:
+            extra = f" ({st['entries_per_sec']:.1f} entries/s)" if st.get("entries_per_sec") is not None else ""
+            if markdown:
+                lines.append(f"- `{st['name']}`: {st['residency_pct']:.1f}%{extra}")
+            else:
+                lines.append(f"  {st['name']:<16s} {st['residency_pct']:5.1f}%{extra}")
+
+    if run.get("top_procs"):
+        lines.append("")
+        lines.append("**Top CPU Consumers:**" if markdown else "Top CPU Consumers:")
+        for p in run["top_procs"][:6]:
+            if markdown:
+                lines.append(f"- `{p['comm']}`: {p['cpu_pct']:.2f}%")
+            else:
+                lines.append(f"  {p['comm']:<20s} {p['cpu_pct']:6.2f}% ({p['cpu_sec']:.2f}s)")
+
+    if run.get("qcom_delta"):
+        lines.append("")
+        lines.append("**Qualcomm RPMh Sleep Delta:**" if markdown else "Qualcomm RPMh Sleep Delta:")
+        for fname, secs in run["qcom_delta"].items():
+            for sec, vals in secs.items():
+                kv = ", ".join(f"{k}={v}" for k, v in vals.items())
+                lines.append(f"  {fname}/{sec}: {kv}")
+
+    return "\n".join(lines)
+
+
+def format_run_list(runs: list[dict[str, Any]]) -> str:
+    if not runs:
+        return "No benchmark runs recorded yet. Run `wattbench bench baseline-idle` to capture one."
+    lines = [
+        f"{'ID':>3s}  {'Date':<16s}  {'Label':<22s}  {'Scen':<7s}  {'Med W':>6s}  {'Est h':>5s}  {'Hz':>4s}  {'BL%':>4s}  {'Kernel'}"
+    ]
+    lines.append("-" * 102)
+    for r in runs:
+        lines.append(
+            f"{r['id']:>3d}  {_fmt_ts(r['created_at']):<16s}  {r['label'][:22]:<22s}  "
+            f"{(r['scenario'] or '')[:7]:<7s}  {_fmt(r['median_w'], '', 2):>6s}  "
+            f"{_fmt(r['est_hours_full'], '', 1):>5s}  {_fmt(r['refresh_hz'], '', 0):>4s}  "
+            f"{_fmt(r['brightness_pct'], '', 0):>4s}  {r['kernel'] or '-'}"
+        )
+    return "\n".join(lines)
+
+
+def format_diff(diff: dict[str, Any], markdown: bool = False) -> str:
+    ra = diff["run_a"]
+    rb = diff["run_b"]
+    m = diff["metrics"]
+    lines: list[str] = []
+
+    title = f"A/B Diff: #{ra['id']} ({ra['label']}) -> #{rb['id']} ({rb['label']})"
+    if markdown:
+        lines.append(f"### {title}")
+        lines.append("")
+        lines.append("| Metric | Before | After | Delta |")
+        lines.append("|---|---:|---:|---:|")
+        mw = m["median_w"]
+        pct_str = f" ({_fmt_signed(mw.get('delta_pct'), '%', 1)})" if mw.get("delta_pct") is not None else ""
+        lines.append(f"| **Median Power** | {_fmt(mw['before'], ' W')} | {_fmt(mw['after'], ' W')} | **{_fmt_signed(mw['delta'], ' W')}**{pct_str} |")
+        eh = m["est_hours_full"]
+        lines.append(f"| **Est. Battery Life** | {_fmt(eh['before'], ' h', 1)} | {_fmt(eh['after'], ' h', 1)} | **{_fmt_signed(eh['delta'], ' h', 1)}** |")
+        iq = m["irq_per_sec"]
+        lines.append(f"| Interrupts | {_fmt(iq['before'], '/s', 1)} | {_fmt(iq['after'], '/s', 1)} | {_fmt_signed(iq['delta'], '/s', 1)} |")
+        gp = m["gpu_suspended_pct"]
+        lines.append(f"| GPU Suspended | {_fmt(gp['before'], '%', 1)} | {_fmt(gp['after'], '%', 1)} | {_fmt_signed(gp['delta'], '%', 1)} |")
+    else:
+        lines.append(title)
+        lines.append("=" * len(title))
+        mw = m["median_w"]
+        pct_str = f" ({_fmt_signed(mw.get('delta_pct'), '%', 1)})" if mw.get("delta_pct") is not None else ""
+        eh = m["est_hours_full"]
+        lines.append(f"Median Power:      {_fmt(mw['before'], ' W'):>8s} -> {_fmt(mw['after'], ' W'):>8s}   ({_fmt_signed(mw['delta'], ' W')}{pct_str})")
+        lines.append(f"Est. Battery Life: {_fmt(eh['before'], ' h', 1):>8s} -> {_fmt(eh['after'], ' h', 1):>8s}   ({_fmt_signed(eh['delta'], ' h', 1)})")
+        iq = m["irq_per_sec"]
+        lines.append(f"Interrupts/sec:    {_fmt(iq['before'], '/s', 1):>8s} -> {_fmt(iq['after'], '/s', 1):>8s}   ({_fmt_signed(iq['delta'], '/s', 1)})")
+        gp = m["gpu_suspended_pct"]
+        lines.append(f"GPU Suspended %:   {_fmt(gp['before'], '%', 1):>8s} -> {_fmt(gp['after'], '%', 1):>8s}   ({_fmt_signed(gp['delta'], '%', 1)})")
+
+    if diff["env_changes"]:
+        lines.append("")
+        lines.append("**Config / Environment Changes:**" if markdown else "Config / Environment Changes:")
+        for ch in diff["env_changes"]:
+            if markdown:
+                lines.append(f"- `{ch['field']}`: `{_fmt(ch['before'])}` -> `{_fmt(ch['after'])}`")
+            else:
+                lines.append(f"  {ch['field']:<22s} {_fmt(ch['before'])} -> {_fmt(ch['after'])}")
+
+    if diff["cpuidle_diff"]:
+        lines.append("")
+        lines.append("**CPU Idle Residency Diff:**" if markdown else "CPU Idle Residency Diff:")
+        for st in diff["cpuidle_diff"]:
+            lines.append(
+                f"  {st['state']:<16s} {_fmt(st['before_pct'], '%', 1):>7s} -> {_fmt(st['after_pct'], '%', 1):>7s} ({_fmt_signed(st['delta_pct'], '%', 1)})"
+            )
+
+    if diff["proc_diff"]:
+        lines.append("")
+        lines.append("**Biggest Process CPU Changes:**" if markdown else "Biggest Process CPU Changes:")
+        for p in diff["proc_diff"][:6]:
+            lines.append(
+                f"  {p['comm']:<20s} {p['before_pct']:5.2f}% -> {p['after_pct']:5.2f}% ({_fmt_signed(p['delta_pct'], '%', 2)})"
+            )
+
+    return "\n".join(lines)
+
+
+def format_report(rep: dict[str, Any], markdown: bool = False) -> str:
+    days = rep["days"]
+    lines: list[str] = []
+    title = f"wattbench {days}-day report"
+    lines.append(f"## {title}" if markdown else f"{title}\n" + "=" * len(title))
+
+    awake = rep["awake_by_kernel"]
+    lines.append("")
+    lines.append("### Awake Power by Kernel (passive samples)" if markdown else "Awake Power by Kernel (passive samples):")
+    if not awake:
+        lines.append("  No passive battery samples yet. Enable `wattbench-logger.timer` or run `wattbench sample`.")
+    else:
+        if markdown:
+            lines.append("| Kernel | Samples | Median W | Mean W | Est. Full Hours |")
+            lines.append("|---|---:|---:|---:|---:|")
+        for kernel, rows in awake.items():
+            ws = [r["discharge_w"] for r in rows]
+            med = statistics.median(ws)
+            avg = statistics.fmean(ws)
+            full_whs = [r["energy_full_wh"] for r in rows if r["energy_full_wh"]]
+            est_h = (statistics.median(full_whs) / med) if full_whs and med > 0.05 else None
+            if markdown:
+                lines.append(f"| `{kernel}` | {len(ws)} | {med:.2f} W | {avg:.2f} W | {_fmt(est_h, ' h', 1)} |")
+            else:
+                lines.append(f"  {kernel:<28s} n={len(ws):<5d} med={med:5.2f}W  mean={avg:5.2f}W  est={_fmt(est_h, 'h', 1)}")
+
+    sleeps = rep["sleep_sessions"]
+    lines.append("")
+    lines.append("### Suspend Drain Sessions" if markdown else "Suspend Drain Sessions:")
+    if not sleeps:
+        lines.append("  No suspend sessions logged yet. Install `systemd/wattbench-sleep-hook` to track overnight drain.")
+    else:
+        short_wakes = sum(1 for s in sleeps if s["suspicious_short_wake"])
+        valid_w = [s["avg_sleep_w"] for s in sleeps if s["avg_sleep_w"] is not None and not s["suspicious_short_wake"]]
+        if valid_w:
+            lines.append(
+                f"  Sessions: {len(sleeps)} (short wakes <2m: {short_wakes}) | "
+                f"Median sleep draw: {statistics.median(valid_w):.3f} W"
+            )
+        else:
+            lines.append(f"  Sessions: {len(sleeps)} (short wakes <2m: {short_wakes})")
+        for s in sleeps[:8]:
+            hrs = s["duration_sec"] / 3600.0
+            flag = " [SHORT WAKE!]" if s["suspicious_short_wake"] else ""
+            lines.append(
+                f"  {_fmt_ts(s['post_ts'])}  {hrs:5.2f}h ({s['mem_sleep'] or '-'})  "
+                f"lost {_fmt(s['energy_lost_mwh'], ' mWh', 0)}  "
+                f"{_fmt(s['avg_sleep_w'], ' W', 3)}  {_fmt(s['pct_per_hour'], '%/h', 2)}{flag}"
+            )
+
+    lines.append("")
+    lines.append("### Recent Benchmarks" if markdown else "Recent Benchmarks:")
+    lines.append(format_run_list(rep["recent_runs"]))
+    return "\n".join(lines)

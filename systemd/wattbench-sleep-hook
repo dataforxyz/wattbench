@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# Install to /usr/lib/systemd/system-sleep/wattbench (chmod +x)
+# Runs as root on suspend/resume so it captures battery energy AND Qualcomm
+# /sys/kernel/debug/qcom_stats (AOSD/CXSD/DDR) deltas into the target user's DB.
+set -euo pipefail
+
+PHASE="${1:-}"
+TARGET_USER="${WATTBENCH_USER:-dxyz}"
+TARGET_HOME="$(getent passwd "$TARGET_USER" | cut -d: -f6 || true)"
+[ -n "$TARGET_HOME" ] || exit 0
+
+DB_PATH="${WATTBENCH_DB:-$TARGET_HOME/.local/share/wattbench/wattbench.db}"
+WATTBENCH_BIN="$(command -v wattbench || echo "$TARGET_HOME/.local/bin/wattbench")"
+[ -x "$WATTBENCH_BIN" ] || exit 0
+
+case "$PHASE" in
+  pre|post)
+    "$WATTBENCH_BIN" --db "$DB_PATH" sleep-hook "$PHASE" >/dev/null 2>&1 || true
+    chown "$TARGET_USER:$TARGET_USER" "$DB_PATH" 2>/dev/null || true
+    ;;
+esac

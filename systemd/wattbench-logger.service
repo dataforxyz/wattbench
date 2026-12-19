@@ -1,0 +1,8 @@
+[Unit]
+Description=wattbench passive battery and power sample collector
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/wattbench sample --quiet
+Nice=19
+IOSchedulingClass=idle
