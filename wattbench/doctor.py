@@ -91,13 +91,23 @@ def analyze_snapshot(
 
     # 4. PCIe ASPM & runtime PM
     aspm = pcie.get("aspm_policy")
+    endpoints_with_link = [d for d in pcie.get("devices", []) if d.get("l1_aspm") is not None]
+    all_l1_enabled = bool(endpoints_with_link) and all(d.get("l1_aspm") == 1 for d in endpoints_with_link)
     if aspm and aspm not in ("powersave", "powersupersave"):
-        add(
-            "WARN",
-            "pcie-aspm",
-            f"PCIe ASPM policy is '{aspm}' (not powersave/powersupersave)",
-            "Benchmark `powersave` / `powersupersave` via sysfs or kernel cmdline `pcie_aspm.policy=powersupersave`.",
-        )
+        if all_l1_enabled:
+            add(
+                "OK",
+                "pcie-aspm",
+                f"PCIe ASPM policy '{aspm}' (all {len(endpoints_with_link)} endpoint(s) already have L1 ASPM active)",
+                "",
+            )
+        else:
+            add(
+                "WARN",
+                "pcie-aspm",
+                f"PCIe ASPM policy is '{aspm}' (not powersave/powersupersave)",
+                "Benchmark `powersave` / `powersupersave` via sysfs or kernel cmdline `pcie_aspm.policy=powersupersave`.",
+            )
     elif aspm:
         add("OK", "pcie-aspm", f"PCIe ASPM policy: {aspm}", "")
 

@@ -78,6 +78,15 @@ CXSD
                 (s1 / "time").write_text("8000000\n")
                 (s1 / "usage").write_text("200\n")
 
+            # Offline CPU (like cpu7/cpu11 on 10-core X1P) must be skipped
+            off = root / "sys/devices/system/cpu/cpu7/cpuidle/state0"
+            off.mkdir(parents=True)
+            (root / "sys/devices/system/cpu/cpu7/online").write_text("0\n")
+            (off / "name").write_text("WFI\n")
+            (off / "desc").write_text("ARM WFI\n")
+            (off / "time").write_text("0\n")
+            (off / "usage").write_text("0\n")
+
             before = collect_cpuidle(root)
             self.assertEqual(before["cpu_count"], 2)
 

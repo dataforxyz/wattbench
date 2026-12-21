@@ -213,6 +213,8 @@ def collect_cpuidle(root: Path = Path("/")) -> dict[str, Any]:
 
     if cpu_root.exists():
         for cpu_dir in sorted(cpu_root.glob("cpu[0-9]*")):
+            if _read_text(cpu_dir / "online") == "0":
+                continue
             idle_dir = cpu_dir / "cpuidle"
             if not idle_dir.exists():
                 continue
@@ -476,6 +478,11 @@ def collect_pcie(root: Path = Path("/")) -> dict[str, Any]:
             except OSError:
                 driver = None
 
+            link_dir = dev / "link"
+            l1_aspm = _read_int(link_dir / "l1_aspm")
+            l1_1_aspm = _read_int(link_dir / "l1_1_aspm")
+            l1_2_aspm = _read_int(link_dir / "l1_2_aspm")
+
             devices.append(
                 {
                     "slot": dev.name,
@@ -485,6 +492,9 @@ def collect_pcie(root: Path = Path("/")) -> dict[str, Any]:
                     "runtime_status": _read_text(dev / "power/runtime_status"),
                     "runtime_active_ms": _read_int(dev / "power/runtime_active_time"),
                     "runtime_suspended_ms": _read_int(dev / "power/runtime_suspended_time"),
+                    "l1_aspm": l1_aspm,
+                    "l1_1_aspm": l1_1_aspm,
+                    "l1_2_aspm": l1_2_aspm,
                 }
             )
 
