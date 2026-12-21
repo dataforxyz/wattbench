@@ -15,6 +15,7 @@ Goal: Beat Windows' floor (`~2.3–2.5 W` awake idle / `~0.23 W` Modern Standby 
 | **Day 2 Quiet Desk** (`#14: aspm-default-clean`) | `4.52 W` (`p10 3.98 W`, live `3.69 W`) | `12.3 h` (live `15.1 h`) | 60 Hz, 15% BL, GPU suspended `98.2%`, T3 renderer `1%`, Grok GPU `0.1%` |
 | **Day 2 Overnight Sleep** (10 sessions) | `0.387 W` med (best `0.308 W` / `0.39%/h`) | — | `DDR=100%` on 4/11 sessions; `CXSD=0% / AOSD=0%` (next frontier) |
 | **Day 3 Active Media+Work** (`#15` → `#16`) | `6.75 W` → **`6.22 W`** (`p10 5.37 W`) | `8.2 h` → **`8.9 h`** (`-0.53 W` med / `-1.03 W` mean) | Event-driven bar widgets (47 → 0.25 forks/s) + `sl7-hold.py` POLLIN fix while YouTube+music+T3 running |
+| **Day 3 `edge` (`7.3.8-26`) Settled Desk** | **`4.12 W`** (55% BL, 60 Hz) | **`13.5 h`** | Switched to Omarchy `edge` (`7.3.8-26` + `sl7-support 1-7`), T3 `battery-saver`, reordered `v4l2-relayd` (`-26.8%` cam CPU), `msm.psr_enabled=1` staged for next reboot |
 
 ---
 
@@ -28,12 +29,11 @@ Goal: Beat Windows' floor (`~2.3–2.5 W` awake idle / `~0.23 W` Modern Standby 
 - **Upstream status:** Matches Omarchy discussion [omacom/omarchy#19747](https://github.com/omacom/omarchy/discussions/19747).
 - **Rollback:** Toggle off in the top-right Power popup, or `omarchy plugin enable omarchy.power && omarchy plugin disable dxyz.power`.
 
-### 2. Wi-Fi Power Save ON (`wlP4p1s0`, Qualcomm FastConnect 7800 / `ath12k_wifi7_pci`) (2026-12-19)
+### 2. Wi-Fi Power Save ON (`wlP4p1s0`, Qualcomm FastConnect 7800 / `ath12k_wifi7_pci`) (2026-12-19 → Retired 2026-12-21)
 - **Measured win:** **`-0.21 W`** (`#6` → `#7`), gateway ping unchanged (`22.6 ms` → `22.1 ms`, `0%` loss).
 - **Files changed:**
-  - `/etc/NetworkManager/conf.d/zz-sl7-wifi-powersave.conf` (`wifi.powersave = 3`, overriding Omarchy's global `omarchy-wifi-powersave.conf` which disables PS for Intel BE200/BE211)
-- **Upstream status:** Candidate for `microsoft-surface-laptop-7-support` (same pattern as Omarchy's `install/hardware/asus/fix-asus-zenbook-14-ux3480qa-power.sh`).
-- **Rollback:** `sudo rm /etc/NetworkManager/conf.d/zz-sl7-wifi-powersave.conf && sudo nmcli general reload`.
+  - `/etc/NetworkManager/conf.d/zz-sl7-wifi-powersave.conf` (added 2026-12-19, **removed 2026-12-21** after moving to Omarchy `edge`).
+- **Upstream status:** **Dropped** after council review — `omacom/omarchy#21495` (`bin/omarchy-network-wifi-powersave`) already evaluated WCN7850 (`17cb:1107`) and intentionally excluded it from the battery-only allowlist (~0.07 W measured upstream). Removed local override so Omarchy's dynamic helper owns policy cleanly.
 
 ### 3. PCIe Runtime PM `auto` (`ath12k_wifi7_pci` + `nvme`) (2026-12-19)
 - **Measured win:** **`-0.72 W` (`-12.0%`, `+1.3 h`, `-753 IRQs/s`)** (`#7: ab-wifi-on` `6.03 W` → `#8: ab-pcie-auto` `5.31 W`).
@@ -85,13 +85,37 @@ Goal: Beat Windows' floor (`~2.3–2.5 W` awake idle / `~0.23 W` Modern Standby 
 - **Upstream status:** Local personal bar setup + `sl7-hold.py` fix worth sharing with `qbitnaut.sl7-lock` / SL7 gesture-lock users.
 - **Rollback:** Restore `shell.json.bak-pre-power` and `/usr/local/lib/sl7-hold.py.bak-pre-power` and run `omarchy-restart-shell`.
 
+### 9. Switched to Omarchy `edge` (`linux-omarchy 7.3.8-26`, `microsoft-surface-laptop-7-support 1-7`, `omarchy-dev`) (2026-12-21)
+- **Changes landed:** Native `#6149`/`#6163` (`3112`) PCIe `PARF_INT_ALL_MASK` resume fix, `#6255` SoundWire/LPASS sleep PM (`3113`/`3114`), `1797249403.sh` (Superwhisper `keepMicrophoneReady` disabled for ADSP suspend), `1797591414.sh` (Qualcomm PCIe Wi-Fi & ADSP GLINK sleep wakeup fix), `1796295003.sh` (Hexagon NPU access), `mesa 26.3.2-4`, `hyprland 0.57.2-25`, `omarchy-power-profiles-daemon 0.30-12`.
+- **Settled baseline on `7.3.8-26`:** **`4.12 W`** (`13.5 h` est at 55% BL, 60 Hz, T3 open).
+- **Rollback:** Pre-update Snapper Btrfs snapshot created prior to switch; `omarchy-channel-set stable`.
+
+### 10. Front Camera Relay (`v4l2-relayd`) Pipeline Reorder — `-26.8%` Total CPU / `-53%` Post-Processing CPU (2026-12-21)
+- **Discovery:** Passive `wattbench.db` logging of a 77-min Zoom call showed **`10.48 W` avg** (`+5.1 W` over `5.34 W` desk draw), and isolated `/dev/video50` testing proved `v4l2-relayd` alone added **`+2.46 to +3.15 W`** (`113.5%` CPU on battery).
+- **Root cause:** Scaling 4-channel 1080p `RGBA` (`4 B/px`) with `videoscale method=lanczos` *before* converting to planar `I420` (`1.5 B/px`) wastes massive CPU. Controlled same-clock A/B (1080p→720p full FOV, `18.8 fps`, keeping `front-color.yaml`, `gamma=1.28`, `videomedian filtersize=5`):
+  - Shipped order (`RGBA → lanczos → I420`): **`72.0%` CPU** (`35.7%` SoftISP floor + `36.3%` GStreamer)
+  - Reordered (`RGBA → I420 → lanczos`): **`60.8%` CPU (`-15.6%`)**
+  - Reordered + bilinear (`RGBA → I420 → bilinear`): **`52.7%` CPU (`-26.8%` total / `-53%` GStreamer overhead)**
+  - *(Note: `LIBCAMERA_SOFTISP_MODE=gpu` at 1080p only hits `3.1 fps` in `libcamera 0.7.2`, and requesting `720p` directly from `libcamerasrc` center-crops FOV ~1.5×.)*
+- **Files changed:**
+  - `/etc/systemd/system/v4l2-relayd@surface-laptop-7.service.d/front.env` (backup: `front.env.bak-pre-reorder`): moved `videoconvert ! video/x-raw,format=I420` ahead of `videoscale method=bilinear`. Verified live `/dev/video50` `1280×720 NV12` capture clean.
+- **Upstream status:** Strong 1-line PR candidate for `microsoft-surface-laptop-7-support` (`/etc/v4l2-relayd.d/surface-laptop-7.conf`) once settled on-battery watt delta is measured.
+- **Rollback:** Restore `front.env.bak-pre-reorder` and `sudo systemctl restart v4l2-relayd@surface-laptop-7.service`.
+
+### 11. T3 Code `backgroundActivity: battery-saver` + Staged eDP PSR1 (`msm.psr_enabled=1`) (2026-12-21)
+- **T3 Code:** Updated environment preference `backgroundActivity.profile` from `"balanced"` → **`"battery-saver"`** via `t3_environment_preferences_update` (T3 `0.1.18-nightly.20261221.6587`).
+- **eDP PSR1 (staged for next reboot):**
+  - Verified hardware panel support directly on `/dev/drm_dp_aux2`: **`DPCD 0x70..0x73 = 01 01 00 00`** (PSR1 supported on LG `LP138WTA_MP17`).
+  - Created pre-PSR Snapper rollback snapshot, staged via `omarchy-boot-cmdline set surface-laptop-7-psr msm.psr_enabled=1` (`/etc/cmdline.d/surface-laptop-7-psr.conf`), rebuilt UKI (`omarchy-boot-rebuild`), and passed `omarchy-lifecycle-dispatch update-verify`.
+- **Rollback:** `sudo omarchy-boot-cmdline unset surface-laptop-7-psr && sudo omarchy-boot-rebuild` (or boot the pre-PSR Snapper snapshot from the boot menu).
+
 ---
 
 ## Upcoming Upstream Contributions & Experiments
 
-1. **System update + reboot (`linux-omarchy 7.3.8-26` + `microsoft-surface-laptop-7-support 1-7`):** Picks up merged `#6149` (`3112`), SoundWire/LPASS sleep PM (`#6255`), Superwhisper sleep hook (`ADSP/DDR=99.9%`), and `glink-edge` wakeup fix (`#23634`), and clears the stuck `ae98000.displayport-controller` (`usage=8`) leak.
-2. **Test eDP PSR1 (`msm.psr_enabled=1`):** Already patched in `linux-omarchy` (`2146` + `3088`). Projected **-0.45 to -0.80 W** awake on static screens — once verified clean on SL7 (`LP138WTA_MP17`), upstream candidate to enable by default on SL7 in `omacom/omarchy`!
-3. **Investigate & upstream `pinctrl-sm8550-lpass-lpi` sleep PM:** Omarchy `PR #6255` patched `pinctrl-sm8650-lpass-lpi` (`3115`) for Glymur, missing SL7's `6e80000.pinctrl` (`pinctrl-sm8550-lpass-lpi`).
-4. **Unlock `CXSD`/`AOSD` deep sleep (`0.18–0.22 W`):** A/B test BT UART (`a98000.serial`) & USB wakeup flags after updating to `7.3.8-26` + `sl7-support 1-7`.
-5. **Upstream `pcie-qcom` static 2,092 MHz LPDDR5x pin (`pcie-qcom.c:1806`):** `qcom_pcie_icc_opp_update()` statically votes `7,876 MB/s` for NVMe Gen4×4 100% of awake time (pinning DDR at 2,092.8 MHz instead of 200–547 MHz and LLCC at 600 MHz instead of 300 MHz). Biggest remaining upstream Snapdragon X awake idle gap vs. Windows!
-6. **Upstream `ae98000.displayport-controller` DPCD `-110` runtime PM refcount leak (`usage=8`):** Leaves `ae00000.display-subsystem` & `dispcc` active 95% of uptime after a failed DPCD read on a disconnected USB-C port.
+1. **Verify `msm.psr_enabled=1` after next reboot:** Measure settled idle wattage A/B (projected `-0.45 to -0.80 W` on static screens) and check for any visual flicker/stutter; if clean, upstream candidate for SL7 following Omarchy's Zenbook A14 migration (`1797807424.sh`).
+2. **Confirm `#6149`/`#6163` natively & retire `sl7-pcie-parf-mask`:** After one suspend/resume on `7.3.8-26`, check `journalctl -t sl7-pcie-parf-mask` logs `already 0x7f800002` and delete `/usr/lib/systemd/system-sleep/sl7-pcie-parf-mask`.
+3. **Measure on-battery watt delta of reordered `v4l2-relayd` pipeline:** Confirm exact watt savings on `power-saver` battery before filing PR to `omacom/omarchy-pkgs` (`microsoft-surface-laptop-7-support`).
+4. **Unlock `CXSD`/`AOSD` deep sleep (`< 0.23 W`):** Test removing `clk_ignore_unused pd_ignore_unused` (flagged in `omarchy-pkgs#5366`) with Snapper rollback snapshot, and test `pinctrl-sm8550-lpass-lpi` alongside `7.3.8-26`'s `3113`/`3114` patches with mic open/closed.
+5. **Investigate `pcie-qcom` DDR vote (`1bf8000.pcie` 7.88 GB/s) & `a4/a6/a800000.usb` runtime PM:** Measure actual DDR clock residency + on-battery A/B before taking upstream to `linux-arm-msm`/`linux-pci`.
+6. **Watch `ae98000.displayport-controller` (`usage=0` on fresh boot):** Re-check after suspend and USB-C plug/unplug to capture an exact reproducer if the DPCD `-110` refcount leak returns on `7.3.8-26`.
