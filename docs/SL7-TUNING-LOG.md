@@ -37,7 +37,8 @@ Two hypotheses remain open after reviewing the Omarchy patches. Patch 3060 (`DP_
 | **Day 3 Active Media+Work** (`#15` → `#16`) | `6.75 W` → **`6.22 W`** (`p10 5.37 W`) | `8.2 h` → **`8.9 h`** (`-0.53 W` med / `-1.03 W` mean) | Event-driven bar widgets (47 → 0.25 forks/s) + `sl7-hold.py` POLLIN fix while YouTube+music+T3 running |
 | **Day 3 `edge` (`7.3.8-26`) Settled Desk** | **`4.12 W`** (55% BL, 60 Hz) | **`13.5 h`** | Switched to Omarchy `edge` (`7.3.8-26` + `sl7-support 1-7`), T3 `battery-saver`, reordered `v4l2-relayd` (`-26.8%` cam CPU), `msm.psr_enabled=1` staged for next reboot |
 | **Day 3 `edge` + PSR1 (`msm.psr_enabled=1`)** | **`3.58 W`** (`2.99 W` quiet, `2.67 W` low) | **`15.6 h`** (`18.6–20.9 h`) | `ae01000.display-controller` suspending `54–77%` (vs `0%` pre-PSR), `ae00000` DDR vote `1.07 GB/s → 0`, zero flicker/stutter; retired temporary `sl7-pcie-parf-mask` after `#6149` verified on `7.3.8-26` |
-| **Day 4 PSR1 + NVMe PS4 + `teo` + Wi-Fi PS** | **`2.383 W`** (15% BL, 60 Hz, static) | **`23.4 h`** (on 55.69 Wh) | **Beat Windows' 2.3–2.5 W floor!** `DPU_susp = 98.4%`, `GPU_susp = 99.1%`, NVMe PS4 (`5 mW`, `19 ms` exit) unlocked via `25 ms` udev rule, `cpuidle=teo` (`-56%` wasted collapse cycles), WCN7850 Wi-Fi PS (`+0.10 ms` RTT) |
+| **Day 4 PSR1 + NVMe PS4 + `teo` + Wi-Fi PS** *(PSR rolled back)* | **`2.383 W`** (15% BL, 60 Hz, static) | **`23.4 h`** (on 55.69 Wh) | Historical PSR peak (`DPU_susp = 98.4%`, `GPU_susp = 99.1%`); PSR rolled back after overnight black-screen wake |
+| **Day 4 Active Work (No PSR, `7.3.8-26`, 55% BL)** (`#17` → `#18`) | **`5.07 W`** → **`4.48 W`** (`p10 4.05 W`) | **`11.0 h`** → **`12.4 h`** | Matched to `#16` (55% BL, 60 Hz): **`-1.74 W`** vs Day 3 `#16` (`6.22 W`), `GPU_susp = 92.3%`, `cpu-sleep-0 = 93.3%`, IRQs `2,924/s`, Dark Reader off, `WaylandExternalBeginFrameSource` (`0.0 sw/s` hidden) |
 
 ---
 
@@ -123,7 +124,8 @@ Two hypotheses remain open after reviewing the Omarchy patches. Patch 3060 (`DP_
   - *(Note: `LIBCAMERA_SOFTISP_MODE=gpu` at 1080p only hits `3.1 fps` in `libcamera 0.7.2`, and requesting `720p` directly from `libcamerasrc` center-crops FOV ~1.5×.)*
 - **Files changed:**
   - `/etc/systemd/system/v4l2-relayd@surface-laptop-7.service.d/front.env` (backup: `front.env.bak-pre-reorder`): moved `videoconvert ! video/x-raw,format=I420` ahead of `videoscale method=bilinear`. Verified live `/dev/video50` `1280×720 NV12` capture clean.
-- **Upstream status:** Strong 1-line PR candidate for `microsoft-surface-laptop-7-support` (`/etc/v4l2-relayd.d/surface-laptop-7.conf`) once settled on-battery watt delta is measured.
+- **Upstream status:** **PR FILED!** **[omacom/omarchy-pkgs#6379](https://github.com/omacom/omarchy-pkgs/pull/6379)** (`microsoft-surface-laptop-7-support (1-8): convert to I420 before scaling front camera`, implemented by Astra, adversarially reviewed by Opus 5.6).
+  - **Key quality/noise finding from Opus 5.6 review:** Synthetic white-noise + correlated-noise + photo-crop testing in GStreamer 1.28.10 proved `I420 → Lanczos` preserves **identical** noise rejection (`20.89` vs `20.90` Y std dev after 5-px median, `0.24/255` mean luma diff) while cutting ~35% of GStreamer overhead (`67.07% → 60.60%` live CPU, `35.71 → 32.26 ms/frame` across 6 forward+reverse runs @ `18.78 fps`), whereas `bilinear` left `+18%` more white noise (`24.75`). Therefore upstream PR `#6379` keeps `method=lanczos` with zero quality regression.
 - **Rollback:** Restore `front.env.bak-pre-reorder` and `sudo systemctl restart v4l2-relayd@surface-laptop-7.service`.
 
 ### 11. T3 Code `backgroundActivity: battery-saver` + Staged eDP PSR1 (`msm.psr_enabled=1`) (2026-12-21)
@@ -143,14 +145,19 @@ Two hypotheses remain open after reviewing the Omarchy patches. Patch 3060 (`DP_
 - **Verified combined static floor:** **`2.383 W` (`23.4 h` implied on 55.69 Wh)** at `DPU_susp = 98.4%`, `GPU_susp = 99.1%`, 15% BL, 60 Hz.
 - **Rollback:** `sudo rm /etc/udev/rules.d/61-sl7-nvme-ps4.rules /etc/tmpfiles.d/90-sl7-cpuidle-teo.conf && sudo udevadm control --reload`.
 
-### 13. Firefox Dark Reader Disabled + `WaylandExternalBeginFrameSource` Staged (2026-12-22)
+### 13. Firefox Dark Reader Disabled + `WaylandExternalBeginFrameSource` Live-Verified + Ardia HW Video Decode (2026-12-22)
 - **Firefox 60 Hz empty-commit wakeups (`WaylandProxy`):** Kernel `ftrace` caught `firefox-bin (WaylandProxy)` (`136–255/s`) + `Hyprland` (`143.5/s`) driving 60 Hz `msm_atomic_commit_tail` commits on an unchanged framebuffer with `GPU_susp=100%` (Hyprland `0.57.2` `Renderer.cpp:2999-3012` commits on empty damage to service `wl_surface.frame` callbacks). Code audit pointed to Dark Reader `4.9.137`'s perpetual `rAF` stylesheet-polling fallback (`darkreader#1125`). User disabled Dark Reader completely; Firefox `WaylandProxy` immediately dropped from `136–255/s` to `< 20/s` (absent from top wakeups).
-- **Hidden Chromium/Electron `VizCompositorTh` (`62.5 Hz × 3 = 186 wakeups/s`):** Hyprland `0.57.2` already sends `XDG_TOPLEVEL_STATE_SUSPENDED` (`xdg-shell v7` + `wp_presentation v2`) on hidden `special:*` workspaces, and `WaylandExternalBeginFrameSource` is compiled into all 3 installed binaries (`chromium`, `grok-bot`, `t3code`) to halt deferred frame production when suspended (`begin_frame_source_wayland.cc:282-305`).
-- **Files changed (takes effect on next restart of each app):**
+- **Hidden Chromium/Electron `VizCompositorTh` (`62.5 Hz` → `0.0/s` LIVE VERIFIED!):** Hyprland `0.57.2` already sends `XDG_TOPLEVEL_STATE_SUSPENDED` (`xdg-shell v7` + `wp_presentation v2`) on hidden `special:*` workspaces, and `WaylandExternalBeginFrameSource` is compiled into Chromium, Grok Bot, Slack, and T3 Code (`begin_frame_source_wayland.cc:282-305`). After restarting with the flag:
+  - Hidden `chromium` (`web.whatsapp.com` on `special:whatsapp`): **`64.5 sw/s → 0.0 sw/s`**!
+  - Hidden `grok-bot` (on `special:grok`): **`63.0 sw/s → 0.0 sw/s`**!
+  - `ardia` (GPUI + Chromium 159): **`0.0 sw/s`** natively!
+- **Ardia hardware video decode (`qcom-iris-decoder`):** Verified `/usr/lib/ardia/ardia` compiles in `V4L2VideoDecoder` + `AcceleratedVideoDecodeLinuxGL` / `AcceleratedVideoDecodeLinuxZeroCopyGL` / `AcceleratedVideoEncoder`, but `/usr/share/applications/ardia.desktop` launched without video acceleration flags. Added clean user override `~/.local/share/applications/ardia.desktop` passing `--use-angle=gles-egl --enable-features=AcceleratedVideoDecodeLinuxGL,AcceleratedVideoDecodeLinuxZeroCopyGL,AcceleratedVideoDecoder,AcceleratedVideoEncoder` (takes effect next Ardia launch).
+- **Files changed:**
   - `~/.config/chromium-flags.conf`: appended `,WaylandExternalBeginFrameSource` to `--enable-features=...`
-  - `~/.config/grok-bot-flags.conf`: added `--enable-features=WaylandExternalBeginFrameSource`
-  - `~/.local/bin/omarchy-app-space` & `~/.local/share/applications/t3code.desktop`: added `--enable-features=WaylandExternalBeginFrameSource`
-- **Rollback:** Remove `WaylandExternalBeginFrameSource` from those 4 files.
+  - `~/.config/grok-bot-flags.conf`: added `--enable-features=UseOzonePlatform,WaylandWindowDecorations,WaylandExternalBeginFrameSource` (preserving `/usr/bin/grok-bot`'s built-in features!)
+  - `~/.local/bin/omarchy-app-space` & `~/.local/share/applications/t3code.desktop`: added `--enable-features=WaylandExternalBeginFrameSource` for T3 Code and `--use-angle=gles-egl --force-prefers-reduced-motion --enable-features=WaylandExternalBeginFrameSource` for Slack
+  - `~/.local/share/applications/ardia.desktop`: Adreno GLES-EGL + Qualcomm Iris V4L2 hardware video decode/encode flags
+- **Rollback:** Remove `WaylandExternalBeginFrameSource` from those 4 files and `rm ~/.local/share/applications/ardia.desktop`.
 
 ---
 
