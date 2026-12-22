@@ -16,6 +16,7 @@ Goal: Beat Windows' floor (`~2.3–2.5 W` awake idle / `~0.23 W` Modern Standby 
 | **Day 2 Overnight Sleep** (10 sessions) | `0.387 W` med (best `0.308 W` / `0.39%/h`) | — | `DDR=100%` on 4/11 sessions; `CXSD=0% / AOSD=0%` (next frontier) |
 | **Day 3 Active Media+Work** (`#15` → `#16`) | `6.75 W` → **`6.22 W`** (`p10 5.37 W`) | `8.2 h` → **`8.9 h`** (`-0.53 W` med / `-1.03 W` mean) | Event-driven bar widgets (47 → 0.25 forks/s) + `sl7-hold.py` POLLIN fix while YouTube+music+T3 running |
 | **Day 3 `edge` (`7.3.8-26`) Settled Desk** | **`4.12 W`** (55% BL, 60 Hz) | **`13.5 h`** | Switched to Omarchy `edge` (`7.3.8-26` + `sl7-support 1-7`), T3 `battery-saver`, reordered `v4l2-relayd` (`-26.8%` cam CPU), `msm.psr_enabled=1` staged for next reboot |
+| **Day 3 `edge` + PSR1 (`msm.psr_enabled=1`)** | **`3.58 W`** (15% BL, 60 Hz) | **`15.6 h`** | New record! `ae01000.display-controller` suspending `54%` (vs `0%` pre-PSR), `3d00000.gpu` `62%`, zero flicker/stutter; retired temporary `sl7-pcie-parf-mask` after `#6149` verified on `7.3.8-26` |
 
 ---
 
@@ -46,8 +47,8 @@ Goal: Beat Windows' floor (`~2.3–2.5 W` awake idle / `~0.23 W` Modern Standby 
 ### 4. Kernel Bug: `pcie-qcom` Non-Sticky `PARF_INT_ALL_MASK` After Resume (~300 Unhandled IRQs/s → 0/s) (2026-12-19)
 - **Measured win:** `IRQ 203` (NVMe `1bf8000.pcie`) **`273.5/s → 0.0/s`**, `IRQ 207` (Wi-Fi `1c08000.pcie`) **`29.0/s → 0.0/s`** (`PARF_INT_ALL_MASK`: `0x7fc0bb2e` → `0x7f800002`).
 - **Upstream status:** **FILED & MERGED!** Filed [omacom/omarchy-pkgs#6149](https://github.com/omacom/omarchy-pkgs/issues/6149) → already merged into `linux-omarchy 7.3.8-26` (patch `3112`)! Still needs carrying upstream to `linux-pci` (`Fixes: 4d88cb82a6d9`).
-- **Temporary local bridge (self-expiring):**
-  - `/usr/lib/systemd/system-sleep/sl7-pcie-parf-mask` (restores `0x7f800002` on `post` resume only if extra bits are unmasked; auto-no-ops once `7.3.8-26+` is installed).
+- **Temporary local bridge (RETIRED 2026-12-21):**
+  - `/usr/lib/systemd/system-sleep/sl7-pcie-parf-mask` — verified `already 0x7f800002` across 2 suspends on `linux-omarchy 7.3.8-26` (`IRQ 203 = 1`, `IRQ 207 = 1`), then cleanly deleted. Zero temporary workarounds remain.
 - **Rollback / Cleanup after kernel update:** `sudo rm /usr/lib/systemd/system-sleep/sl7-pcie-parf-mask`.
 
 ### 5. Steam ARM64 Missing Tray Icon (`libappindicator.so.1`) (2026-12-19)
@@ -104,9 +105,10 @@ Goal: Beat Windows' floor (`~2.3–2.5 W` awake idle / `~0.23 W` Modern Standby 
 
 ### 11. T3 Code `backgroundActivity: battery-saver` + Staged eDP PSR1 (`msm.psr_enabled=1`) (2026-12-21)
 - **T3 Code:** Updated environment preference `backgroundActivity.profile` from `"balanced"` → **`"battery-saver"`** via `t3_environment_preferences_update` (T3 `0.1.18-nightly.20261221.6587`). Also discovered `DesktopTelemetryPublisher.ts` hardcoded `lowPowerMode: "unknown"`, submitted T3 feedback, and **MERGED** upstream PR **[pingdotgg/t3code#62557](https://github.com/pingdotgg/t3code/pull/62557)** (`fix(desktop): detect Linux low power mode for host telemetry`, zero-subprocess `dbus-next` + ACPI fallback + `dbus-next` rejected-`Hello` patch, reviewed by Astra + Opus 5.6 and verified + merged by Julius Marminge on 2026-12-22) — once your next T3 Nightly lands, `balanced` will automatically follow Linux `power-saver` mode!
-- **eDP PSR1 (staged for next reboot):**
+- **eDP PSR1 (ACTIVE & VERIFIED 2026-12-21):**
   - Verified hardware panel support directly on `/dev/drm_dp_aux2`: **`DPCD 0x70..0x73 = 01 01 00 00`** (PSR1 supported on LG `LP138WTA_MP17`).
   - Created pre-PSR Snapper rollback snapshot, staged via `omarchy-boot-cmdline set surface-laptop-7-psr msm.psr_enabled=1` (`/etc/cmdline.d/surface-laptop-7-psr.conf`), rebuilt UKI (`omarchy-boot-rebuild`), and passed `omarchy-lifecycle-dispatch update-verify`.
+  - Booted cleanly with zero PSR errors and zero visible stutter/flicker: `ae01000.display-controller` actively runtime-suspends (`54.0%` even with active apps open, vs `0%` before), hitting a new low of **`3.58 W`** (`15.6 h` implied at 15% BL, 60 Hz).
 - **Rollback:** `sudo omarchy-boot-cmdline unset surface-laptop-7-psr && sudo omarchy-boot-rebuild` (or boot the pre-PSR Snapper snapshot from the boot menu).
 
 ---
