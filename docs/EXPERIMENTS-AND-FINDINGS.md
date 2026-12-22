@@ -50,9 +50,9 @@ Back to [README](../README.md) · [Applied Tuning Log](SL7-TUNING-LOG.md) · [Up
 
 **Fixes:**
 - **Immediate userspace fix (`wattbench` commit `87d2804`):** `collect_thermals_and_fan()` now skips any `hwmon` whose parent device has `runtime_status == "suspended"` and filters sensor names before opening `temp*_input`, and `sleep-hook` now uses a minimal `collect_sleep_snapshot()` (`timestamp`, `system`, `battery`, `qcom_stats` only).
-- **Permanent kernel fixes (in review for `omacom/omarchy-pkgs`):**
-  1. Backport mainline `d4a6257af491` + `55d571be69fa` moving `pm_runtime_force_suspend/resume` into the common `pinctrl-lpass-lpi.c` driver (covering SM8550/X1E/X1P and all LPASS LPI SoCs).
-  2. Add explicit `device_link_add(..., DL_FLAG_AUTOREMOVE_CONSUMER)` for `fsgen`/`iface` clock suppliers in `lpass-{rx,tx,wsa}-macro.c` and `drivers/soundwire/qcom.c` (fixes `omarchy-pkgs#6383`).
+- **Permanent kernel fixes (PRs opened on `omacom/omarchy-pkgs`):**
+  1. **[omarchy-pkgs#6399](https://github.com/omacom/omarchy-pkgs/pull/6399):** Backports mainline `d4a6257af491` + `55d571be69fa` moving `pm_runtime_force_suspend/resume` into the common `pinctrl-lpass-lpi.c` driver (covering SM8550/X1E/X1P and all LPASS LPI SoCs).
+  2. **[omarchy-pkgs#6400](https://github.com/omacom/omarchy-pkgs/pull/6400):** Adds explicit `device_link_add(..., DL_FLAG_AUTOREMOVE_CONSUMER)` for `fsgen`/`iface` clock suppliers in `lpass-{rx,tx,wsa}-macro.c` and `drivers/soundwire/qcom.c` (fixes `omarchy-pkgs#6383`).
 
 ### Hypotheses tested & ruled out along the way
 
