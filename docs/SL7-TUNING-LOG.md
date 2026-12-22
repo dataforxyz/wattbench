@@ -42,6 +42,23 @@ Two hypotheses remain open after reviewing the Omarchy patches. Patch 3060 (`DP_
 
 ---
 
+## Upstream PR & Issue Tracker
+
+*Last refreshed: 2026-12-22*
+
+| Item | Type | Repo | Summary | Filed | Status | Merged / Closed | Notes |
+|---|---|---|---|---|---|---|---|
+| [#6149](https://github.com/omacom/omarchy-pkgs/issues/6149) → [#6163](https://github.com/omacom/omarchy-pkgs/pull/6163) | Issue → PR | `omacom/omarchy-pkgs` | `pcie-qcom`: restore `PARF_INT_ALL_MASK` after resume (`~300/s` unhandled IRQs → `0/s`) | 2026-12-19 | **MERGED** | 2026-12-20 | Shipped in `linux-omarchy-aarch64 7.3.8-25`/`-26` (patch `3112`); live-verified `0/s` IRQs after resume |
+| [#62557](https://github.com/pingdotgg/t3code/pull/62557) | PR | `pingdotgg/t3code` | `fix(desktop)`: detect Linux OS `lowPowerMode` for host telemetry (zero-subprocess `dbus-next` + ACPI fallback + `dbus-next` rejected-`Hello` patch) | 2026-12-21 | **MERGED** | 2026-12-22 | Merged to `main`; `balanced` background activity will auto-follow Linux `power-saver` in next T3 build |
+| [#6379](https://github.com/omacom/omarchy-pkgs/pull/6379) | PR | `omacom/omarchy-pkgs` | `microsoft-surface-laptop-7-support (1-8)`: convert to `I420` before `Lanczos` scaling on front camera (`-10%` live CPU, identical noise floor) | 2026-12-22 | **OPEN** | — | Astra impl + Opus 5.6 APPROVE; Greptile **5/5**; awaiting workflow approval & maintainer review |
+| [#6380](https://github.com/omacom/omarchy-pkgs/pull/6380) | PR | `omacom/omarchy-pkgs` | `linux-omarchy-aarch64`: add LG `LP138WTA_MP17` (`LGD 0x0780`) `panel-edp` entry + full 256-byte EDID (SL7 13.8") | 2026-12-22 | **OPEN** | — | Astra impl + Opus 5.6 APPROVE; Greptile **5/5**; awaiting workflow approval & maintainer review |
+| [#6387](https://github.com/omacom/omarchy-pkgs/pull/6387) | PR | `omacom/omarchy-pkgs` | `linux-omarchy-aarch64`: skip dead platform xHCI hosts in suspend/resume (`-22` sleep blocker fix, with DWC3 runtime-resume ordering) | 2026-12-22 | **OPEN** | — | Astra impl + Opus 5.6 APPROVE (`-Werror` compiled, 11/11 checks); cross-linked with `#6380`/`#6388` |
+| [#6388](https://github.com/omacom/omarchy-pkgs/pull/6388) | PR | `omacom/omarchy-pkgs` | `linux-omarchy-aarch64`: port `2354` QMP PHY clock guard to `phy-qcom-qmp-usb.c` (closes `2356` DWC3 reset race) | 2026-12-22 | **OPEN** | — | Astra impl + Opus 5.6 APPROVE (`-Werror` compiled, 11/11 checks); cross-linked with `#6380`/`#6387` |
+
+*(Also filed separately: [omacom/omarchy#24044](https://github.com/omacom/omarchy/issues/24044) — `superwhisper-bin` ONNX Runtime offline-CPU `SIGABRT`, OPEN.)*
+
+---
+
 ## Complete Changelog of Applied Changes
 
 ### 1. Display: Auto 60 Hz on Power Saver / 120 Hz on Balanced+ (2026-12-19)
