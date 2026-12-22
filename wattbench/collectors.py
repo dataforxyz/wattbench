@@ -585,20 +585,30 @@ def collect_thermals_and_fan(root: Path = Path("/")) -> dict[str, Any]:
 
     if hwmon_dir.exists():
         for entry in sorted(hwmon_dir.iterdir()):
+            # Never read hwmon sensors backed by a runtime-suspended device:
+            # reading temp1_input on e.g. wsa884x wakes the entire SoundWire
+            # / LPASS audio chain for >3s (and can block CXSD/AOSD if done
+            # shortly before suspend).
+            if _read_text(entry / "device/power/runtime_status") == "suspended":
+                continue
             name = _read_text(entry / "name") or entry.name
             for fan_file in sorted(entry.glob("fan*_input")):
                 rpm = _read_int(fan_file)
                 if rpm is not None:
                     fans.append({"sensor": name, "rpm": rpm})
+            low = name.lower()
+            is_cpu = "cpu" in low
+            is_tracked = any(k in low for k in ("nvme", "ath12k", "iwlwifi", "qcom_battmgr", "gpuss"))
+            if not (is_cpu or is_tracked):
+                continue
             for temp_file in sorted(entry.glob("temp*_input")):
                 val = _read_int(temp_file)
                 if val is None or val <= -100000:
                     continue
                 c = round(val / 1000.0, 1)
-                low = name.lower()
-                if "cpu" in low:
+                if is_cpu:
                     cpu_temps.append(c)
-                elif any(k in low for k in ("nvme", "ath12k", "iwlwifi", "qcom_battmgr", "gpuss")):
+                else:
                     temps[name] = max(temps.get(name, -999.0), c)
 
     if cpu_temps:
@@ -772,6 +782,16 @@ def compute_interrupt_deltas(
     return {
         "total_per_sec": round(total_delta / elapsed_sec, 1),
         "top": rows[:limit],
+    }
+
+
+def collect_sleep_snapshot(root: Path = Path("/"), battery_name: str | None = None) -> dict[str, Any]:
+    """Minimal snapshot for systemd-sleep pre/post hooks so we never wake peripherals."""
+    return {
+        "timestamp": time.time(),
+        "system": collect_system_info(root),
+        "battery": collect_battery(root, battery_name=battery_name),
+        "qcom_stats": collect_qcom_stats(root),
     }
 
 
