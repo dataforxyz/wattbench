@@ -1,15 +1,91 @@
 # wattbench
 
-A zero-dependency Linux laptop power diagnostic, A/B benchmark, and regression tracking harness — built for **Omarchy Linux** and **Qualcomm Snapdragon X1E (`x1e80100`) / ARM64** laptops (and works on x86 laptops too).
+A zero-dependency Linux laptop power diagnostic, A/B benchmark, and regression-tracking harness — **plus a public, hardware-measured power-tuning & upstreaming log for the Microsoft Surface Laptop 7 (`x1e80100` / ARM64) on Omarchy Linux**.
 
 Plenty of bar widgets plot live watts; `wattbench` answers **why** your laptop uses those watts and **whether a tweak or kernel update actually moved the needle**.
 
-## Features
+---
 
-- **`wattbench doctor`** — One-command power audit: battery watt budget (8h / 10h / 12h / 15h / 20h targets), display refresh/VRR/backlight, Wi-Fi power save, PCIe ASPM & per-device runtime PM, GPU runtime suspend %, CPU idle states, Qualcomm RPMh sleep stats (`qcom_stats` when run with root), hardware video decoders (`Iris`), live IRQ/sec, and long-running CPU leaks (e.g. runaway background daemons).
-- **`wattbench bench <label>`** — Controlled timed battery benchmarks (`idle`, `video`, `browsing`, `work`, `custom`) storing median/mean/p10/p90 watts, implied full-charge hours, CPU idle state residency %, GPU runtime-suspend %, top CPU processes, top IRQs, and full environment fingerprint (`uname -r`, Omarchy version, refresh rate, brightness, profile, Wi-Fi PS, ASPM) in SQLite.
-- **`wattbench diff <a> <b>`** — Clean A/B comparison between any two runs (by ID or label) with `--markdown` output ready to paste directly into GitHub discussions or upstream bug reports.
-- **`wattbench sample` + `wattbench sleep-hook`** — Lightweight systemd timer (passive awake tracking per kernel) and `systemd-sleep` hook (overnight suspend drain in `W` and `%/hr`, Qualcomm `AOSD`/`CXSD` delta, and automatic detection of `<2 min` spontaneous wake loops).
+## Project Goals
+
+1. **Match or beat Windows battery life on Linux ARM64** — chasing **15–20 hours of real daily work** (`~2.8–3.5 W` awake) and **`< 0.23 W` deep sleep** (`CXSD` / `AOSD` collapse) without stripping away features or degrading how the laptop is actually used.
+2. **Measure everything honestly** — every tweak, kernel bump, and regression is A/B tested with fixed brightness/refresh/workload, logged with exact file paths and rollback steps, and documented even when an experiment fails or gets rolled back.
+3. **Upstream the real fixes** — instead of keeping fragile local hacks, root-cause kernel, firmware, compositor, and app power bugs and submit thoroughly reviewed PRs upstream so every Omarchy / Snapdragon X Linux user benefits.
+
+---
+
+## Follow Along — Documentation Index
+
+| Document | What's inside |
+|---|---|
+| **[docs/SL7-TUNING-LOG.md](docs/SL7-TUNING-LOG.md)** | Chronological changelog of all applied local optimizations, measured watt deltas, exact config files, and one-line rollback commands. |
+| **[docs/UPSTREAM-TRACKER.md](docs/UPSTREAM-TRACKER.md)** | Live status tracker of every upstream PR & issue we have filed (merged, open, and investigated/dropped candidates). |
+| **[docs/EXPERIMENTS-AND-FINDINGS.md](docs/EXPERIMENTS-AND-FINDINGS.md)** | Deep-dive technical investigations, ruled-out hypotheses, safety warnings (e.g., eDP PSR1 wake regression, Electron `WaylandExternalBeginFrameSource` freeze), and active bug hunts (`CXSD`/`AOSD = 0`, `7.3.8-26` audio resume `WARNING`). |
+
+---
+
+## Test Machine Specs
+
+| Component | Details |
+|---|---|
+| **Laptop** | Microsoft Surface Laptop 7 (13.8-inch, DT `microsoft,romulus13`) |
+| **SoC** | Qualcomm Snapdragon X Plus 10-core (`X1P-64-100` / `qcom,x1e80100`) |
+| **Memory** | 32 GB LPDDR5x (`30 GiB` usable) |
+| **Battery** | `55.4–55.69 Wh` design/full-charge pack (`qcom-battmgr-bat`) |
+| **Display** | LG `LP138WTA_MP17` (`LGD 0x0780`), 2304×1536 @ 60/120 Hz eDP (`DPCD 0x70 = 0x01` PSR1 capable) |
+| **Touchscreen** | I²C8 HID (`8-0034`, `1FD2:3001`, `i2c_hid_of`) *(DT also lists SPI `spi1.0`)* |
+| **NVMe SSD** | 1 TB Samsung PM9B1 (`MZ9L41T0HBLB-00BMV-SAMSUNG`, FW `HXC75M0Q`; `PS3 = 50 mW / 1.8 ms`, `PS4 = 5 mW / 19.0 ms`) |
+| **Wi-Fi / BT** | Qualcomm FastConnect 7800 (`WCN7850`, `ath12k_wifi7_pci` on `1c08000.pcie`) |
+| **Front Camera** | OmniVision `OV02C10` (`libcamera` SoftISP → `v4l2-relayd` `/dev/video50`) |
+| **BIOS** | `175.361.235` (`08/05/2026`) |
+| **OS / Channel** | Omarchy Linux (`edge`, `omarchy-dev 4.6.0.r9540`, `microsoft-surface-laptop-7-support 1-7`) |
+| **Kernel** | `linux-omarchy-aarch64 7.3.8-26-omarchy` (baseline started on `7.3.6-47-omarchy`) |
+
+---
+
+## Current Scoreboard
+
+| Milestone | Median Draw | Implied Full Battery | Highlights |
+|---|---:|---:|---|
+| **Day 1 Start** (`#4`, 120 Hz, 40% BL) | `6.89 W` | `8.0 h` | 120 Hz, PCIe PM on, 300/s PCIe IRQ bug, T3 blur, zombie Steam |
+| **Day 1 End** (`#10`, 60 Hz, 40% BL) | `5.00 W` (`p10 4.46 W`) | `11.1 h` | 60 Hz on Power Saver, PCIe PM auto, PCIe IRQ mask fixed, app cleanup |
+| **Day 3 Active Media+Work** (`#16`, 55% BL, `7.3.6`) | `6.22 W` (`p10 5.37 W`) | `8.9 h` | Event-driven bar widgets (47 → 0.25 forks/s) + `sl7-hold.py` POLLIN fix |
+| **Day 4 Active Work (No PSR, `7.3.8-26`, 55% BL)** (`#18`) | **`4.48 W`** (`p10 4.05 W`) | **`12.4 h`** | Matched to `#16`: **`-1.74 W`**, `GPU_susp 92.3%`, `cpu-sleep-0 93.3%`, Dark Reader off |
+| **Day 4 Static Floor w/ PSR1** *(rolled back — see findings)* | `2.383 W` (15% BL, 60 Hz) | `23.4 h` | Historical PSR peak (`DPU_susp 98.4%`, `GPU_susp 99.1%`); rolled back after overnight wake black screen |
+| **Deep Sleep (`deep`)** | `0.383 W` pooled (`0.308 W` best) | — | `APSS 100%`, `DDR 100%`, `ADSP/CDSP ~100%`; actively hunting **`CXSD = 0` / `AOSD = 0`** |
+
+---
+
+## What's in This Repo
+
+```text
+wattbench/
+├── wattbench/                   # Zero-dependency Python 3.11+ CLI & SQLite logger
+├── scripts/                     # Hook installer + helper scripts (e.g. omarchy-power-refresh)
+├── systemd/                     # User passive sampling timer + root systemd-sleep hook
+├── tests/                       # Unit tests for wattbench parsing & diffing
+└── docs/
+    ├── SL7-TUNING-LOG.md        # Applied local tuning changelog + rollback commands
+    ├── UPSTREAM-TRACKER.md      # Merged, open, and dropped upstream PRs & issues
+    └── EXPERIMENTS-AND-FINDINGS.md  # Deep dives, regressions, and ruled-out hypotheses
+```
+
+## Planned Additions
+
+- **Deep-sleep `CXSD`/`AOSD` breakthrough:** Track every hardware binary-search step until `CXSD` & `AOSD` collapse works on `romulus13` (`< 0.23 W` sleep).
+- **Safe eDP PSR1 wake fix:** Capture `DPCD 0x107/0x170/0x2006/0x2008` on a one-shot test boot to isolate the `LGD 0x0780` `enc40 timeout pending` black-screen wake bug and re-enable 20+ hour idle safely.
+- **`7.3.8-26` audio resume `WARNING` & Wi-Fi PCIe L2 timeout fixes:** Root-cause and upstream fixes for the PR `#6255` `regcache_sync_region` resume warning and `1c08000.pcie` `LTSSM: 0x11` L2 timeout.
+- **Browser & hardware video decode comparisons:** Matched same-page / video battery A/B across Firefox, Chromium, and Ardia (with Qualcomm Iris V4L2 decode enabled).
+- **Live upstream status updates:** Keep `docs/UPSTREAM-TRACKER.md` updated as open PRs are reviewed, merged, and shipped in Omarchy releases.
+
+---
+
+## `wattbench` CLI Features
+
+- **`wattbench doctor`** — One-command power audit: battery watt budget (8h / 10h / 12h / 15h / 20h targets), display refresh/VRR/backlight, Wi-Fi power save, PCIe ASPM & per-device runtime PM, GPU runtime suspend %, CPU idle states, Qualcomm RPMh sleep stats (`qcom_stats` when run with root), hardware video decoders (`Iris`), live IRQ/sec, and long-running CPU leaks.
+- **`wattbench bench <label>`** — Controlled timed battery benchmarks (`idle`, `video`, `browsing`, `work`, `custom`) storing median/mean/p10/p90 watts, implied full-charge hours, CPU idle residency %, GPU runtime-suspend %, top CPU processes, top IRQs, and full environment fingerprint in SQLite.
+- **`wattbench diff <a> <b>`** — Clean A/B comparison between any two runs with `--markdown` output ready to paste into GitHub issues/PRs.
+- **`wattbench sample` + `wattbench sleep-hook`** — Lightweight systemd timer (passive awake tracking per kernel) and `systemd-sleep` hook (overnight suspend drain in `W` and `%/hr`, Qualcomm `AOSD`/`CXSD`/`DDR` deltas, and spontaneous wake-loop detection).
 - **`wattbench report`** — 30-day progression grouped by kernel version, suspend drain history, and benchmark log.
 
 ## Quickstart
@@ -45,7 +121,7 @@ python3 -m wattbench doctor
    wattbench bench baseline-120hz --scenario idle --duration 120
    ```
 
-3. **Change ONE thing** (e.g., drop panel to 60 Hz, enable Wi-Fi power save, stop a leaky daemon, or update the kernel) and re-run:
+3. **Change ONE thing** and re-run:
    ```bash
    wattbench bench test-60hz --scenario idle --duration 120 --notes "eDP at 60Hz"
    ```
@@ -63,7 +139,7 @@ python3 -m wattbench doctor
 
 ## Optional: Overnight Suspend Drain & Qualcomm `qcom_stats` Hook
 
-`systemd-sleep` hooks run as root, which lets `wattbench` read both battery energy and `/sys/kernel/debug/qcom_stats` (`aosd`, `cxsd`, `ddr`) right before suspend and immediately after resume:
+`systemd-sleep` hooks run as root, which lets `wattbench` read both battery energy and `/sys/kernel/debug/qcom_stats` (`aosd`, `cxsd`, `ddr`, `apss`, `adsp`, `cdsp`) right before suspend and immediately after resume:
 
 ```bash
 sudo sed "s/TARGET_USER=\".*\"/TARGET_USER=\"$USER\"/" \
@@ -79,4 +155,4 @@ python3 -m unittest discover -s tests -v
 
 ## License
 
-MIT
+MIT — see [LICENSE](LICENSE).
