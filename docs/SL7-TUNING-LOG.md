@@ -147,17 +147,13 @@ Two hypotheses remain open after reviewing the Omarchy patches. Patch 3060 (`DP_
 
 ### 13. Firefox Dark Reader Disabled + `WaylandExternalBeginFrameSource` Live-Verified + Ardia HW Video Decode (2026-12-22)
 - **Firefox 60 Hz empty-commit wakeups (`WaylandProxy`):** Kernel `ftrace` caught `firefox-bin (WaylandProxy)` (`136–255/s`) + `Hyprland` (`143.5/s`) driving 60 Hz `msm_atomic_commit_tail` commits on an unchanged framebuffer with `GPU_susp=100%` (Hyprland `0.57.2` `Renderer.cpp:2999-3012` commits on empty damage to service `wl_surface.frame` callbacks). Code audit pointed to Dark Reader `4.9.137`'s perpetual `rAF` stylesheet-polling fallback (`darkreader#1125`). User disabled Dark Reader completely; Firefox `WaylandProxy` immediately dropped from `136–255/s` to `< 20/s` (absent from top wakeups).
-- **Hidden Chromium/Electron `VizCompositorTh` (`62.5 Hz` → `0.0/s` LIVE VERIFIED!):** Hyprland `0.57.2` already sends `XDG_TOPLEVEL_STATE_SUSPENDED` (`xdg-shell v7` + `wp_presentation v2`) on hidden `special:*` workspaces, and `WaylandExternalBeginFrameSource` is compiled into Chromium, Grok Bot, Slack, and T3 Code (`begin_frame_source_wayland.cc:282-305`). After restarting with the flag:
-  - Hidden `chromium` (`web.whatsapp.com` on `special:whatsapp`): **`64.5 sw/s → 0.0 sw/s`**!
-  - Hidden `grok-bot` (on `special:grok`): **`63.0 sw/s → 0.0 sw/s`**!
-  - `ardia` (GPUI + Chromium 159): **`0.0 sw/s`** natively!
+- **Hidden Chromium/Electron `VizCompositorTh` (`62.5 Hz` → `0.0/s` — Chromium OK, Electron REVERTED!):** Hyprland `0.57.2` already sends `XDG_TOPLEVEL_STATE_SUSPENDED` (`xdg-shell v7` + `wp_presentation v2`) on hidden `special:*` workspaces, and `--enable-features=WaylandExternalBeginFrameSource` dropped hidden `VizCompositorTh` from `64.5 sw/s → 0.0 sw/s` on Chromium (`web.whatsapp.com`) and `63.0 sw/s → 0.0 sw/s` on Grok Bot. **However, on Electron (`grok-bot`), `WaylandExternalBeginFrameSource` caused visible UI freezing/stalling** — immediately reverted from all Electron apps (`grok-bot`, `slack`, `t3code`), keeping it only on Chromium 159 (`~/.config/chromium-flags.conf`) for now. `ardia` (GPUI + Chromium 159) already runs at **`0.0 sw/s`** natively without the flag!
 - **Ardia hardware video decode (`qcom-iris-decoder`):** Verified `/usr/lib/ardia/ardia` compiles in `V4L2VideoDecoder` + `AcceleratedVideoDecodeLinuxGL` / `AcceleratedVideoDecodeLinuxZeroCopyGL` / `AcceleratedVideoEncoder`, but `/usr/share/applications/ardia.desktop` launched without video acceleration flags. Added clean user override `~/.local/share/applications/ardia.desktop` passing `--use-angle=gles-egl --enable-features=AcceleratedVideoDecodeLinuxGL,AcceleratedVideoDecodeLinuxZeroCopyGL,AcceleratedVideoDecoder,AcceleratedVideoEncoder` (takes effect next Ardia launch).
 - **Files changed:**
-  - `~/.config/chromium-flags.conf`: appended `,WaylandExternalBeginFrameSource` to `--enable-features=...`
-  - `~/.config/grok-bot-flags.conf`: added `--enable-features=UseOzonePlatform,WaylandWindowDecorations,WaylandExternalBeginFrameSource` (preserving `/usr/bin/grok-bot`'s built-in features!)
-  - `~/.local/bin/omarchy-app-space` & `~/.local/share/applications/t3code.desktop`: added `--enable-features=WaylandExternalBeginFrameSource` for T3 Code and `--use-angle=gles-egl --force-prefers-reduced-motion --enable-features=WaylandExternalBeginFrameSource` for Slack
+  - `~/.config/chromium-flags.conf`: appended `,WaylandExternalBeginFrameSource` to `--enable-features=...` (Chromium 159 only)
+  - `~/.local/bin/omarchy-app-space`: added `--use-angle=gles-egl --force-prefers-reduced-motion` for Slack (no `WaylandExternalBeginFrameSource`)
   - `~/.local/share/applications/ardia.desktop`: Adreno GLES-EGL + Qualcomm Iris V4L2 hardware video decode/encode flags
-- **Rollback:** Remove `WaylandExternalBeginFrameSource` from those 4 files and `rm ~/.local/share/applications/ardia.desktop`.
+- **Rollback:** Remove `,WaylandExternalBeginFrameSource` from `~/.config/chromium-flags.conf` and `rm ~/.local/share/applications/ardia.desktop`.
 
 ---
 
