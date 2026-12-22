@@ -21,6 +21,7 @@ Back to [README](../README.md) · [Upstream PR & Issue Tracker](UPSTREAM-TRACKER
 | **Day 3 `edge` (`7.3.8-26`) Settled Desk** | **`4.12 W`** (55% BL, 60 Hz) | **`13.5 h`** | Omarchy `edge` (`7.3.8-26` + `sl7-support 1-7`), T3 `battery-saver`, reordered `v4l2-relayd` |
 | **Day 4 PSR1 + NVMe PS4 + `teo` + Wi-Fi PS** *(PSR rolled back)* | `2.383 W` (15% BL, 60 Hz, static) | `23.4 h` (on 55.69 Wh) | Historical PSR peak (`DPU_susp = 98.4%`, `GPU_susp = 99.1%`); PSR rolled back after overnight black-screen wake |
 | **Day 4 Active Work (No PSR, `7.3.8-26`, 55% BL)** (`#17` → `#18`) | **`5.07 W`** → **`4.48 W`** (`p10 4.05 W`) | **`11.0 h`** → **`12.4 h`** | Matched to `#16` (55% BL, 60 Hz): **`-1.74 W`** vs Day 3 `#16` (`6.22 W`), `GPU_susp = 92.3%`, `cpu-sleep-0 = 93.3%`, IRQs `2,924/s`, Dark Reader off |
+| **Day 4 Deep Sleep (`#22`, `7.3.8-26`, FIXED!)** | **`100.00% CXSD` / `100.00% AOSD`** (overnight W TBD) | — | Fixed `wattbench` `hwmon` wakeup on `wsa884x` → `6e80000.pinctrl`; jumped from 21 sleeps at `0%` → **`100.00% CXSD` / `100.00% AOSD`** & `0` `regcache` warnings! |
 
 ---
 

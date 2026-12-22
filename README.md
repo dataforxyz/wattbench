@@ -52,7 +52,7 @@ Plenty of bar widgets plot live watts; `wattbench` answers **why** your laptop u
 | **Day 3 Active Media+Work** (`#16`, 55% BL, `7.3.6`) | `6.22 W` (`p10 5.37 W`) | `8.9 h` | Event-driven bar widgets (47 → 0.25 forks/s) + `sl7-hold.py` POLLIN fix |
 | **Day 4 Active Work (No PSR, `7.3.8-26`, 55% BL)** (`#18`) | **`4.48 W`** (`p10 4.05 W`) | **`12.4 h`** | Matched to `#16`: **`-1.74 W`**, `GPU_susp 92.3%`, `cpu-sleep-0 93.3%`, Dark Reader off |
 | **Day 4 Static Floor w/ PSR1** *(rolled back — see findings)* | `2.383 W` (15% BL, 60 Hz) | `23.4 h` | Historical PSR peak (`DPU_susp 98.4%`, `GPU_susp 99.1%`); rolled back after overnight wake black screen |
-| **Deep Sleep (`deep`)** | `0.383 W` pooled (`0.308 W` best) | — | `APSS 100%`, `DDR 100%`, `ADSP/CDSP ~100%`; actively hunting **`CXSD = 0` / `AOSD = 0`** |
+| **Deep Sleep (`deep`) — UNLOCKED!** | **`100.00% CXSD` / `100.00% AOSD`** (Session `#22`, `46.74 s`, was `0.383 W` @ `0%`) | — | Fixed `wattbench` `hwmon` read waking `wsa884x` → `6e80000.pinctrl` < 0.5 s before suspend; `CXSD`/`AOSD` jumped `0% → 100.00%` & `regcache.c:530` WARN vanished! Overnight watt measurement next. |
 
 ---
 

@@ -34,16 +34,27 @@ Back to [README](../README.md) · [Applied Tuning Log](SL7-TUNING-LOG.md) · [Up
 
 ---
 
-## 2. Deep Sleep `CXSD = 0` / `AOSD = 0` Hunt (`omarchy#22503`)
+## 2. Deep Sleep `CXSD = 0` / `AOSD = 0` — SOLVED! (`0% → 100.00% CXSD & AOSD`, 2026-12-22)
 
-Across every `deep` sleep on `7.3.8-26` (`Session #17` 8.56 h overnight, `#18` 32 s, `#19` 140.2 s, `#20` 86.2 s), the SoC consistently hits:
-- **`APSS`: `99.99–100.0%`**
-- **`DDR`: `99.88–100.0%`** (`DDR LPM Stat 0xd4` increments cleanly)
-- **`ADSP`: `99.9–100%`**
-- **`CDSP`: `100.0%`**
-- **`CXSD`: `0`** / **`AOSD`: `0`** → pooled sleep drain `0.383 W` vs `< 0.23 W` target.
+> **BREAKTHROUGH (Session `#22`, 2026-12-22):** Fixing `wattbench`'s pre-sleep `hwmon` probe immediately jumped this exact Surface Laptop 7 (`7.3.8-26-omarchy`, PipeWire + WirePlumber + Superwhisper ALL running normally) from **21 consecutive sleeps at `0.00% CXSD / 0.00% AOSD`** to:
+> - **`APSS`: `100.00%`** (`46.739 s`)
+> - **`DDR`: `100.00%`** (`46.739 s`)
+> - **`CXSD`: `99.998%`** (`46.738 s`, `0 → 1`!)
+> - **`AOSD`: `99.997%`** (`46.738 s`, `0 → 1`!)
+> - **`WARNING: drivers/base/regmap/regcache.c:530`: `0` (completely gone!)**
 
-### Hypotheses cleanly RULED OUT on hardware
+### Exact root cause (two halves: userspace trigger + two kernel bugs)
+1. **The trigger (`hwmon67`/`hwmon68` `wsa884x`):** `wattbench/collectors.py` (`collect_thermals_and_fan()`) read `temp1_input` on *every* `hwmon` before filtering by name — including `wsa884x` speaker amps (`hwmon67`/`hwmon68`). Reading `hwmon67/temp1_input` wakes the entire audio chain (`wsa884x` → `6b10000.soundwire` → `6b00000.codec` → `6d44000.codec` → `6e80000.pinctrl`) for **> 3 seconds**. Because the pre-sleep hook ran `< 0.5 s` before `PM: suspend entry`, `dpm_prepare()` then blocked runtime suspend while the whole LPASS chain was still active!
+2. **Kernel Bug A (`pinctrl-sm8550-lpass-lpi.c` missing `SYSTEM_SLEEP_PM_OPS`):** Omarchy patch `3115` (PR `#6255`) added `pm_runtime_force_suspend/resume` only to `pinctrl-sm8650-lpass-lpi.c` (Glymur), omitting `pinctrl-sm8550-lpass-lpi.c` (`6e80000.pinctrl` on all Snapdragon X1E80100 / X1P-64-100 laptops). So whenever *any* `hwmon` reader (`lm-sensors`, `btop`, bar temp widgets, `wattbench`) or audio stream stopped within 3 s of lid-close, `6e80000.pinctrl` stayed active across the entire sleep, holding `LPASS_HW_MACRO` + `LPASS_HW_DCODEC` on the ADSP and forcing `CXSD = 0` / `AOSD = 0` all night!
+3. **Kernel Bug B (missing clock PM device links → `regcache.c:530` `WARN_ON`, `omarchy-pkgs#6383`):** On boots hitting the 10 s deferred-probe timeout before modular SoundWire/LPASS drivers probe, `fw_devlink` drops the `VA → WSA/RX/TX → SoundWire` clock device links. When audio is active at suspend entry, `VA` gets force-suspended (`cache_only=true`) while its `runtime_status` stays `RPM_ACTIVE`; on resume, `SoundWire` resumes *before* `VA`, causing `fsgen_gate_enable()` to hit `WARN_ON(map->cache_only)` at `regcache.c:530`.
+
+**Fixes:**
+- **Immediate userspace fix (`wattbench` commit `87d2804`):** `collect_thermals_and_fan()` now skips any `hwmon` whose parent device has `runtime_status == "suspended"` and filters sensor names before opening `temp*_input`, and `sleep-hook` now uses a minimal `collect_sleep_snapshot()` (`timestamp`, `system`, `battery`, `qcom_stats` only).
+- **Permanent kernel fixes (in review for `omacom/omarchy-pkgs`):**
+  1. Backport mainline `d4a6257af491` + `55d571be69fa` moving `pm_runtime_force_suspend/resume` into the common `pinctrl-lpass-lpi.c` driver (covering SM8550/X1E/X1P and all LPASS LPI SoCs).
+  2. Add explicit `device_link_add(..., DL_FLAG_AUTOREMOVE_CONSUMER)` for `fsgen`/`iface` clock suppliers in `lpass-{rx,tx,wsa}-macro.c` and `drivers/soundwire/qcom.c` (fixes `omarchy-pkgs#6383`).
+
+### Hypotheses tested & ruled out along the way
 
 | Suspect | Test Performed | Result |
 |---|---|---|
