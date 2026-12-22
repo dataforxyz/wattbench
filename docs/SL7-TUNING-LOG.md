@@ -6,6 +6,26 @@ Goal: Beat Windows' floor (`~2.3–2.5 W` awake idle / `~0.23 W` Modern Standby 
 
 ---
 
+## Wake regression (2026-12-22)
+
+**Keep the SL7 PSR override removed on 7.3.8-26-omarchy.** The PSR measurements below are historical. The laptop woke from overnight deep sleep with a lit black panel. Cycling DPMS and switching 60 → 120 → 60 Hz did not restore the picture.
+
+| Boot | PSR override | Deep sleep exits | DPU encoder timeouts |
+|---|---|---:|---:|
+| `c2c7b8e9` | absent | 3 | 0 |
+| `6ebd0184` | enabled | 1 | 7 before sleep |
+| `e9f7e86a` | removed | 1 at initial retest | 0 at initial retest |
+
+After removing the override and rebuilding, we verified the running command line and the user confirmed a normal lock screen and desktop after a short deep sleep. NVMe latency tolerance (25000 µs), CPU idle governor (`teo`) and Wi-Fi power saving remained in place. An SPI HID resume timeout also occurred on the successful wake. The display failure remains consistent with PSR, though the short test does not establish overnight reliability or prove the driver cause.
+
+### Driver investigation
+
+The kernel reports `Unknown panel LGD 0x0780, using conservative timings` (EDID string `LP138WTA_MP17`). Both `edp_msa_ignore` (`DPCD 0x107 = 0x90`, bit 7 set) and `edp_seamless_vtotal` are enabled, so a 60 → 120 → 60 Hz switch leaves the link running. Before sleep on the PSR boot (`6ebd0184`), the kernel logged 7 occurrences of `[drm:dpu_encoder_virt_atomic_disable:1541] [dpu error]enc40 timeout pending` (0 on non-PSR boots `c2c7b8e9` and `e9f7e86a`). During the black-screen wake, `grim` captured a nonuniform compositor framebuffer (proving Hyprland rendered normally while the panel stayed dark), zero DRM/DP/DPU errors were logged on resume, and an attempted output disable/re-enable also failed to restore the picture (Hyprland reported the panel enabled, so a full `VREG_EDP_3P3` power cycle past `panel_edp`'s 1000 ms autosuspend could not be confirmed).
+
+Two hypotheses remain open after reviewing the Omarchy patches. Patch 3060 (`DP_MSA_TIMING_PAR_IGNORE_EN`) changes how the panel handles timing information alongside PSR1, and patch 3088 only resets `PSR1_SUPPORTED` when `REG_PSR_CMD & (PSR_ENTER | PSR_EXIT)` is pending (never clearing `DPCD 0x170` on disable). No panel status was captured during the failure, so neither mechanism is confirmed. If it recurs, record `/dev/drm_dp_aux2` DPCD registers `0x107`, `0x170`, `0x2006`, `0x2008` and `/sys/kernel/debug/dri/1/state` before resetting the output. Reserve any PSR comparison with `msm.edp_msa_ignore=0` for a separate one-shot test boot with a known working fallback.
+
+*Overnight sleep residency (`wattbench.db` session `#17`, 8.56 h `deep` on AC `56% → 80%`):* `APSS 99.99%`, `DDR 99.88%`, `ADSP 99.89%`, `CDSP 100.00%`, **`CXSD 0.00%`, `AOSD 0.00%`**. (Session `#18`, 32 s non-PSR retest: `APSS 85.19%`, `DDR 85.18%`, `ADSP 98.64%`, `CDSP 100%`, `CXSD 0%`, `AOSD 0%`.)
+
 ## Scoreboard
 
 | Milestone | Draw (Median) | Implied Full Battery (55.4 Wh) | Notes |
@@ -108,7 +128,7 @@ Goal: Beat Windows' floor (`~2.3–2.5 W` awake idle / `~0.23 W` Modern Standby 
 
 ### 11. T3 Code `backgroundActivity: battery-saver` + Staged eDP PSR1 (`msm.psr_enabled=1`) (2026-12-21)
 - **T3 Code:** Updated environment preference `backgroundActivity.profile` from `"balanced"` → **`"battery-saver"`** via `t3_environment_preferences_update` (T3 `0.1.18-nightly.20261221.6587`). Also discovered `DesktopTelemetryPublisher.ts` hardcoded `lowPowerMode: "unknown"`, submitted T3 feedback, and **MERGED** upstream PR **[pingdotgg/t3code#62557](https://github.com/pingdotgg/t3code/pull/62557)** (`fix(desktop): detect Linux low power mode for host telemetry`, zero-subprocess `dbus-next` + ACPI fallback + `dbus-next` rejected-`Hello` patch, reviewed by Astra + Opus 5.6 and verified + merged by Julius Marminge on 2026-12-22) — once your next T3 Nightly lands, `balanced` will automatically follow Linux `power-saver` mode!
-- **eDP PSR1 (ACTIVE & VERIFIED 2026-12-21):**
+- **eDP PSR1 (rolled back 2026-12-22 after failed wake):**
   - Verified hardware panel support directly on `/dev/drm_dp_aux2`: **`DPCD 0x70..0x73 = 01 01 00 00`** (PSR1 supported on LG `LP138WTA_MP17`).
   - Created pre-PSR Snapper rollback snapshot, staged via `omarchy-boot-cmdline set surface-laptop-7-psr msm.psr_enabled=1` (`/etc/cmdline.d/surface-laptop-7-psr.conf`), rebuilt UKI (`omarchy-boot-rebuild`), and passed `omarchy-lifecycle-dispatch update-verify`.
   - Booted cleanly with zero PSR errors and zero visible stutter/flicker: `ae01000.display-controller` actively runtime-suspends (`54.0%` even with active apps open, vs `0%` before), hitting a new low of **`3.58 W`** (`15.6 h` implied at 15% BL, 60 Hz).
@@ -123,13 +143,22 @@ Goal: Beat Windows' floor (`~2.3–2.5 W` awake idle / `~0.23 W` Modern Standby 
 - **Verified combined static floor:** **`2.383 W` (`23.4 h` implied on 55.69 Wh)** at `DPU_susp = 98.4%`, `GPU_susp = 99.1%`, 15% BL, 60 Hz.
 - **Rollback:** `sudo rm /etc/udev/rules.d/61-sl7-nvme-ps4.rules /etc/tmpfiles.d/90-sl7-cpuidle-teo.conf && sudo udevadm control --reload`.
 
+### 13. Firefox Dark Reader Disabled + `WaylandExternalBeginFrameSource` Staged (2026-12-22)
+- **Firefox 60 Hz empty-commit wakeups (`WaylandProxy`):** Kernel `ftrace` caught `firefox-bin (WaylandProxy)` (`136–255/s`) + `Hyprland` (`143.5/s`) driving 60 Hz `msm_atomic_commit_tail` commits on an unchanged framebuffer with `GPU_susp=100%` (Hyprland `0.57.2` `Renderer.cpp:2999-3012` commits on empty damage to service `wl_surface.frame` callbacks). Code audit pointed to Dark Reader `4.9.137`'s perpetual `rAF` stylesheet-polling fallback (`darkreader#1125`). User disabled Dark Reader completely; Firefox `WaylandProxy` immediately dropped from `136–255/s` to `< 20/s` (absent from top wakeups).
+- **Hidden Chromium/Electron `VizCompositorTh` (`62.5 Hz × 3 = 186 wakeups/s`):** Hyprland `0.57.2` already sends `XDG_TOPLEVEL_STATE_SUSPENDED` (`xdg-shell v7` + `wp_presentation v2`) on hidden `special:*` workspaces, and `WaylandExternalBeginFrameSource` is compiled into all 3 installed binaries (`chromium`, `grok-bot`, `t3code`) to halt deferred frame production when suspended (`begin_frame_source_wayland.cc:282-305`).
+- **Files changed (takes effect on next restart of each app):**
+  - `~/.config/chromium-flags.conf`: appended `,WaylandExternalBeginFrameSource` to `--enable-features=...`
+  - `~/.config/grok-bot-flags.conf`: added `--enable-features=WaylandExternalBeginFrameSource`
+  - `~/.local/bin/omarchy-app-space` & `~/.local/share/applications/t3code.desktop`: added `--enable-features=WaylandExternalBeginFrameSource`
+- **Rollback:** Remove `WaylandExternalBeginFrameSource` from those 4 files.
+
 ---
 
 ## Upcoming Upstream Contributions & Experiments
 
-1. **USB-A Runtime PM (`a400000.usb` + `xhci-hcd.1.auto` + `88e3000.phy` + `88e5000.phy`):** Hardware-verified clean (`gcc_usb30_mp_gdsc` + `ss0`/`ss1` PHY GDSCs `off-0`, all 12 ICC votes `0/0`, 0 `dmesg` errors). Root-causing `omarchy-pkgs#5562`'s USB-C `xhci-hcd.2.auto` `-22` suspend failure with Opus 5.6 before hotplug/sleep testing and upstreaming.
-2. **Firefox Wayland 60 Hz PSR1 Killer (`+600–800 mW` awake):** Caught via kernel `ftrace` — `firefox-bin (WaylandProxy)` (`136/s`) + `Hyprland` (`143.5/s`) keep `msm_atomic_commit_tail` firing at 60 fps on an unchanged `fb:112` with `GPU_susp=100%`, pinning `DPU_susp=0%` (`self_refresh_active=0`). Root-causing with Astra.
-3. **Unlock `CXSD`/`AOSD` deep sleep (`0.383 W` pooled → `< 0.23 W`, `omarchy#22503`):** `clk_ignore_unused`/`pd_ignore_unused` already disproven on `romulus13` (`omarchy#22503`). Next: Bluetooth soft-block (`a98000.serial`) 10-min `deep` suspend A/B, USB-A wakeup test (`pm_test=platform`), and `7.3.0-77` (`96–97%` AOSD in `#3486`) → `7.3.8-26` regression bisect.
+1. **USB Runtime PM & `-22` Suspend Fix (`xhci-plat.c` + `phy-qcom-qmp-usb.c`):** Opus 5.6 traced `omarchy-pkgs#5562`'s `platform_pm_suspend returns -22` to a real mainline 7.4 `xhci-plat.c` gap (missing `!HCD_DEAD(hcd)` guard that `hcd-pci.c:441` already has, so any dead xHCI controller blocks sleep on both USB-A and USB-C) and found Omarchy patch `2354` only protects `phy-qcom-qmp-combo.c` (USB-C), not `phy-qcom-qmp-usb.c` (USB-A). Next: verify/prep upstream patches for `xhci-plat.c` and `phy-qcom-qmp-usb.c`, then hotplug + `pm_test=devices` + awake watt test on `a400000.usb`.
+2. **`panel-edp.c`: Add `LGD 0x0780` (`LP138WTA_MP17`) to `edp_panels[]`:** Eliminates the `WARNING: drivers/gpu/drm/panel/panel-edp.c:829` boot splat on SL7 13.8" (matching Omarchy patches `2160` and `3062`).
+3. **Unlock `CXSD`/`AOSD` deep sleep (`0.383 W` pooled → `< 0.23 W`, `omarchy#22503`):** Overnight session `#17` (8.56 h) confirmed `APSS 99.99% / DDR 99.88% / ADSP 99.89% / CDSP 100%` with `CXSD 0% / AOSD 0%`. Astra diffed every `romulus13` DTB from `7.3.0-77` (DTB 59) to `7.3.8-26` (DTB 189); #1 suspect is `omarchy-pkgs#4464` (DTB 97, I²C8 touchscreen `8-0034` `1FD2:3001` — `#3486`'s 97% AOSD unit was the SPI touchscreen variant!), followed by `#4203` (DTB 90, CL5) and `#3468` (DTB 65, GIC LPI). Next (when ready for two 5-min sleeps): test unbinding `8-0034` and soft-blocking Bluetooth (`a98000.serial`).
 4. **Symmetric `ABA` on-battery watt test for reordered `v4l2-relayd` pipeline:** Lock in clean battery-watt delta on flat idle before filing upstream PR to `omacom/omarchy-pkgs` (`microsoft-surface-laptop-7-support`).
-5. **Upstream `msm.psr_enabled=1` for SL7:** After 24h+ soak + suspend/resume verification on `7.3.8-26`, propose SL7 PSR1 enablement following Omarchy's Zenbook A14 migration (`1797807424.sh`).
+5. **SL7 panel self-refresh:** Hold enablement pending a driver fix (`LGD 0x0780` `enc40 timeout pending` + `DPCD 0x107/0x170/0x2006/0x2008` capture on a one-shot test boot) and successful repeated short + overnight lid-close tests on `romulus13`.
 6. **Watch `ae98000.displayport-controller` (`usage=0` on fresh boot):** Re-check after suspend and USB-C plug/unplug to capture an exact reproducer if the DPCD `-110` refcount leak returns on `7.3.8-26`.
