@@ -53,6 +53,7 @@ Across every `deep` sleep on `7.3.8-26` (`Session #17` 8.56 h overnight, `#18` 3
 | **Bluetooth (`hci0` / `a98000.serial`)** | Session `#20` (`rfkill block bluetooth`) | **`CXSD = 0`, `AOSD = 0`** |
 | **Local Wi-Fi PCIe `power/control=auto` rule** | Session `#20` (`0004:01:00.0/power/control = on`) | `1c08000.pcie` **still** failed L2 entry; **`CXSD = 0`, `AOSD = 0`** |
 | **Idle LPASS Q6PRM clocks (`LPASS_HW_MACRO`/`DCODEC`)** | Direct sysfs read of `/sys/kernel/debug/clk/*/clk_enable_count` without reading `clk_summary` *(note: reading `clk_summary` itself transiently wakes clock controllers via `pm_runtime_get_sync`!)* | All LPASS clocks `enable=0 prepare=0` when audio is idle |
+| **Stopping entire userspace audio stack (`superwhisper` + `pipewire` + `wireplumber`)** | Session `#21` (`~50 s` `deep` sleep with all 7 LPASS devices verified `suspended usage=0` *before* `systemctl suspend -i`) | **Breakthrough:** Even with zero audio daemons running, kernel `dpm_suspend()` *itself* woke `6b10000.soundwire` → `6b00000.codec` → `6d44000.codec` → **`6e80000.pinctrl` (`active usage=4` on wake!)**, fired the `regcache.c:530` `WARNING` a 4th time, and kept **`CXSD = 0`, `AOSD = 0`**. Proves `pinctrl-sm8550-lpass-lpi` (`6e80000.pinctrl`) missing `SYSTEM_SLEEP_PM_OPS` cannot be worked around from userspace alone! |
 
 ### Active Live Suspend/Resume Bugs Caught (3/3 Sleeps on `7.3.8-26`)
 1. **PR `#6255` (`3113`/`3114`) kernel `WARNING` on every resume (`t=152.4s`, `6003.9s`, `6760.4s`):**
