@@ -16,7 +16,8 @@ Goal: Beat Windows' floor (`~2.3–2.5 W` awake idle / `~0.23 W` Modern Standby 
 | **Day 2 Overnight Sleep** (10 sessions) | `0.387 W` med (best `0.308 W` / `0.39%/h`) | — | `DDR=100%` on 4/11 sessions; `CXSD=0% / AOSD=0%` (next frontier) |
 | **Day 3 Active Media+Work** (`#15` → `#16`) | `6.75 W` → **`6.22 W`** (`p10 5.37 W`) | `8.2 h` → **`8.9 h`** (`-0.53 W` med / `-1.03 W` mean) | Event-driven bar widgets (47 → 0.25 forks/s) + `sl7-hold.py` POLLIN fix while YouTube+music+T3 running |
 | **Day 3 `edge` (`7.3.8-26`) Settled Desk** | **`4.12 W`** (55% BL, 60 Hz) | **`13.5 h`** | Switched to Omarchy `edge` (`7.3.8-26` + `sl7-support 1-7`), T3 `battery-saver`, reordered `v4l2-relayd` (`-26.8%` cam CPU), `msm.psr_enabled=1` staged for next reboot |
-| **Day 3 `edge` + PSR1 (`msm.psr_enabled=1`)** | **`3.58 W`** (15% BL, 60 Hz) | **`15.6 h`** | New record! `ae01000.display-controller` suspending `54%` (vs `0%` pre-PSR), `3d00000.gpu` `62%`, zero flicker/stutter; retired temporary `sl7-pcie-parf-mask` after `#6149` verified on `7.3.8-26` |
+| **Day 3 `edge` + PSR1 (`msm.psr_enabled=1`)** | **`3.58 W`** (`2.99 W` quiet, `2.67 W` low) | **`15.6 h`** (`18.6–20.9 h`) | `ae01000.display-controller` suspending `54–77%` (vs `0%` pre-PSR), `ae00000` DDR vote `1.07 GB/s → 0`, zero flicker/stutter; retired temporary `sl7-pcie-parf-mask` after `#6149` verified on `7.3.8-26` |
+| **Day 4 PSR1 + NVMe PS4 + `teo` + Wi-Fi PS** | **`2.383 W`** (15% BL, 60 Hz, static) | **`23.4 h`** (on 55.69 Wh) | **Beat Windows' 2.3–2.5 W floor!** `DPU_susp = 98.4%`, `GPU_susp = 99.1%`, NVMe PS4 (`5 mW`, `19 ms` exit) unlocked via `25 ms` udev rule, `cpuidle=teo` (`-56%` wasted collapse cycles), WCN7850 Wi-Fi PS (`+0.10 ms` RTT) |
 
 ---
 
@@ -30,11 +31,13 @@ Goal: Beat Windows' floor (`~2.3–2.5 W` awake idle / `~0.23 W` Modern Standby 
 - **Upstream status:** Matches Omarchy discussion [omacom/omarchy#19747](https://github.com/omacom/omarchy/discussions/19747).
 - **Rollback:** Toggle off in the top-right Power popup, or `omarchy plugin enable omarchy.power && omarchy plugin disable dxyz.power`.
 
-### 2. Wi-Fi Power Save ON (`wlP4p1s0`, Qualcomm FastConnect 7800 / `ath12k_wifi7_pci`) (2026-12-19 → Retired 2026-12-21)
-- **Measured win:** **`-0.21 W`** (`#6` → `#7`), gateway ping unchanged (`22.6 ms` → `22.1 ms`, `0%` loss).
+### 2. Wi-Fi Power Save ON (`wlP4p1s0`, Qualcomm FastConnect 7800 / `ath12k_wifi7_pci`) (2026-12-19 → Updated 2026-12-22)
+- **Measured win:** **`-0.21 W`** (`#6` → `#7`), gateway ping on `7.3.8-26`: `4.45 ms → 4.55 ms` avg (`+0.10 ms`, `0%` packet loss).
 - **Files changed:**
-  - `/etc/NetworkManager/conf.d/zz-sl7-wifi-powersave.conf` (added 2026-12-19, **removed 2026-12-21** after moving to Omarchy `edge`).
-- **Upstream status:** **Dropped** after council review — `omacom/omarchy#21495` (`bin/omarchy-network-wifi-powersave`) already evaluated WCN7850 (`17cb:1107`) and intentionally excluded it from the battery-only allowlist (~0.07 W measured upstream). Removed local override so Omarchy's dynamic helper owns policy cleanly.
+  - `/etc/NetworkManager/conf.d/zz-sl7-wifi-powersave.conf` (added 2026-12-19, **removed 2026-12-21** after moving to Omarchy `edge` so `omarchy-network-wifi-powersave` owns global policy).
+  - **2026-12-22:** Enabled per-connection NM override `802-11-wireless.powersave=3` (`enable`) on `MomHATESwifi` (`0a82f62f-d162-4137-94f7-5cc0f2f43e21`), which `omarchy-network-wifi-powersave`'s `profile_allows_auto()` explicitly respects without fighting system scripts.
+- **Upstream status:** **Dropped upstream** after council review — `omacom/omarchy#21495` (`bin/omarchy-network-wifi-powersave`) intentionally omits WCN7850 (`17cb:1107`, ~0.07 W upstream) from the global allowlist; per-connection NM opt-in is the clean supported path.
+- **Rollback:** `sudo nmcli con modify 0a82f62f-d162-4137-94f7-5cc0f2f43e21 802-11-wireless.powersave 0 && sudo omarchy-network-wifi-powersave auto`.
 
 ### 3. PCIe Runtime PM `auto` (`ath12k_wifi7_pci` + `nvme`) (2026-12-19)
 - **Measured win:** **`-0.72 W` (`-12.0%`, `+1.3 h`, `-753 IRQs/s`)** (`#7: ab-wifi-on` `6.03 W` → `#8: ab-pcie-auto` `5.31 W`).
@@ -111,13 +114,22 @@ Goal: Beat Windows' floor (`~2.3–2.5 W` awake idle / `~0.23 W` Modern Standby 
   - Booted cleanly with zero PSR errors and zero visible stutter/flicker: `ae01000.display-controller` actively runtime-suspends (`54.0%` even with active apps open, vs `0%` before), hitting a new low of **`3.58 W`** (`15.6 h` implied at 15% BL, 60 Hz).
 - **Rollback:** `sudo omarchy-boot-cmdline unset surface-laptop-7-psr && sudo omarchy-boot-rebuild` (or boot the pre-PSR Snapper snapshot from the boot menu).
 
+### 12. Samsung PM9B1 NVMe PS4 (`25 ms`) + `cpuidle` `teo` Governor (2026-12-22)
+- **NVMe PS4 discovery:** Direct `NVME_IOCTL_ADMIN_CMD` Identify + APST (`0x0C`) query on `MZ9L41T0HBLB-00BMV-SAMSUNG` (`FW HXC75M0Q`) showed `PS3 = 50 mW` (`exlat = 1.8 ms`) and **`PS4 = 5 mW` (`exlat = 19.0 ms`)**. Omarchy's `/etc/udev/rules.d/60-omarchy-nvme-tuning.rules` capped `pm_qos_latency_tolerance_us` at `15000` µs assuming `50–100 ms` PS4 stalls, missing PM9B1's `19 ms` PS4 by 4 ms (`PS3 → PS0 after 0 ms`). Setting `25000` µs immediately programmed **`PS3 → PS4 after 2000 ms`** (`-45 mW` max NVMe idle).
+- **`cpuidle` `teo` discovery:** Controlled 8s live comparison showed `menu` mispredicted `cpu-sleep-0` as "too deep" on **`41.7%`** (`11,349`) of entries vs **`27.0%`** (`4,970`) under `teo` (**`-56%`** wasted collapse cycles, ~800 fewer/sec) at identical `91.0%` deep-idle residency.
+- **Files changed:**
+  - `/etc/udev/rules.d/61-sl7-nvme-ps4.rules` (`ATTR{model}=="MZ9L41T0HBLB-00BMV-SAMSUNG*"` → `pm_qos_latency_tolerance_us="25000"`).
+  - `/etc/tmpfiles.d/90-sl7-cpuidle-teo.conf` (`w /sys/devices/system/cpu/cpuidle/current_governor - - - - teo`).
+- **Verified combined static floor:** **`2.383 W` (`23.4 h` implied on 55.69 Wh)** at `DPU_susp = 98.4%`, `GPU_susp = 99.1%`, 15% BL, 60 Hz.
+- **Rollback:** `sudo rm /etc/udev/rules.d/61-sl7-nvme-ps4.rules /etc/tmpfiles.d/90-sl7-cpuidle-teo.conf && sudo udevadm control --reload`.
+
 ---
 
 ## Upcoming Upstream Contributions & Experiments
 
-1. **Verify `msm.psr_enabled=1` after next reboot:** Measure settled idle wattage A/B (projected `-0.45 to -0.80 W` on static screens) and check for any visual flicker/stutter; if clean, upstream candidate for SL7 following Omarchy's Zenbook A14 migration (`1797807424.sh`).
-2. **Confirm `#6149`/`#6163` natively & retire `sl7-pcie-parf-mask`:** After one suspend/resume on `7.3.8-26`, check `journalctl -t sl7-pcie-parf-mask` logs `already 0x7f800002` and delete `/usr/lib/systemd/system-sleep/sl7-pcie-parf-mask`.
-3. **Measure on-battery watt delta of reordered `v4l2-relayd` pipeline:** Confirm exact watt savings on `power-saver` battery before filing PR to `omacom/omarchy-pkgs` (`microsoft-surface-laptop-7-support`).
-4. **Unlock `CXSD`/`AOSD` deep sleep (`< 0.23 W`):** Test removing `clk_ignore_unused pd_ignore_unused` (flagged in `omarchy-pkgs#5366`) with Snapper rollback snapshot, and test `pinctrl-sm8550-lpass-lpi` alongside `7.3.8-26`'s `3113`/`3114` patches with mic open/closed.
-5. **Investigate `pcie-qcom` DDR vote (`1bf8000.pcie` 7.88 GB/s) & `a4/a6/a800000.usb` runtime PM:** Measure actual DDR clock residency + on-battery A/B before taking upstream to `linux-arm-msm`/`linux-pci`.
+1. **USB-A Runtime PM (`a400000.usb` + `xhci-hcd.1.auto` + `88e3000.phy` + `88e5000.phy`):** Hardware-verified clean (`gcc_usb30_mp_gdsc` + `ss0`/`ss1` PHY GDSCs `off-0`, all 12 ICC votes `0/0`, 0 `dmesg` errors). Root-causing `omarchy-pkgs#5562`'s USB-C `xhci-hcd.2.auto` `-22` suspend failure with Opus 5.6 before hotplug/sleep testing and upstreaming.
+2. **Firefox Wayland 60 Hz PSR1 Killer (`+600–800 mW` awake):** Caught via kernel `ftrace` — `firefox-bin (WaylandProxy)` (`136/s`) + `Hyprland` (`143.5/s`) keep `msm_atomic_commit_tail` firing at 60 fps on an unchanged `fb:112` with `GPU_susp=100%`, pinning `DPU_susp=0%` (`self_refresh_active=0`). Root-causing with Astra.
+3. **Unlock `CXSD`/`AOSD` deep sleep (`0.383 W` pooled → `< 0.23 W`, `omarchy#22503`):** `clk_ignore_unused`/`pd_ignore_unused` already disproven on `romulus13` (`omarchy#22503`). Next: Bluetooth soft-block (`a98000.serial`) 10-min `deep` suspend A/B, USB-A wakeup test (`pm_test=platform`), and `7.3.0-77` (`96–97%` AOSD in `#3486`) → `7.3.8-26` regression bisect.
+4. **Symmetric `ABA` on-battery watt test for reordered `v4l2-relayd` pipeline:** Lock in clean battery-watt delta on flat idle before filing upstream PR to `omacom/omarchy-pkgs` (`microsoft-surface-laptop-7-support`).
+5. **Upstream `msm.psr_enabled=1` for SL7:** After 24h+ soak + suspend/resume verification on `7.3.8-26`, propose SL7 PSR1 enablement following Omarchy's Zenbook A14 migration (`1797807424.sh`).
 6. **Watch `ae98000.displayport-controller` (`usage=0` on fresh boot):** Re-check after suspend and USB-C plug/unplug to capture an exact reproducer if the DPCD `-110` refcount leak returns on `7.3.8-26`.
