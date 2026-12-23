@@ -66,6 +66,31 @@ Back to [README](../README.md) · [Applied Tuning Log](SL7-TUNING-LOG.md) · [Up
 | **Idle LPASS Q6PRM clocks (`LPASS_HW_MACRO`/`DCODEC`)** | Direct sysfs read of `/sys/kernel/debug/clk/*/clk_enable_count` without reading `clk_summary` *(note: reading `clk_summary` itself transiently wakes clock controllers via `pm_runtime_get_sync`!)* | All LPASS clocks `enable=0 prepare=0` when audio is idle |
 | **Stopping entire userspace audio stack (`superwhisper` + `pipewire` + `wireplumber`)** | Session `#21` (`~50 s` `deep` sleep with all 7 LPASS devices verified `suspended usage=0` *before* `systemctl suspend -i`) | **Breakthrough:** Even with zero audio daemons running, kernel `dpm_suspend()` *itself* woke `6b10000.soundwire` → `6b00000.codec` → `6d44000.codec` → **`6e80000.pinctrl` (`active usage=4` on wake!)**, fired the `regcache.c:530` `WARNING` a 4th time, and kept **`CXSD = 0`, `AOSD = 0`**. Proves `pinctrl-sm8550-lpass-lpi` (`6e80000.pinctrl`) missing `SYSTEM_SLEEP_PM_OPS` cannot be worked around from userspace alone! |
 
+### 2b. WARNING: `CXSD` Deep-Sleep Hard-Reset on Surface Laptop 7 (`X1P-64-100`) — Mitigated by `qcom_aoss.prevent_cx_collapse=1` (2026-12-23)
+
+> **Status: MITIGATED (`qcom_aoss.prevent_cx_collapse=1`).** Unlocking `CXSD`/`AOSD` collapse (`wattbench 87d2804`) worked as intended, but immediately exposed a **hardware/firmware CX-collapse hard-reset bug** on this Surface Laptop 7 (`microsoft,romulus13`, `X1P-64-100`, BIOS `175.361.235`) — identical to `omacom/omarchy#21444` (ASUS Zenbook 14 `UX3480QA`) and `#22864` (`UX3407QA`).
+
+#### Smoking-gun timeline (21/21 clean sleeps before `CXSD` → 2 hard-resets in 24 h after `CXSD`)
+
+| Time (MST) | Boot / Session | `CXSD` / `AOSD` | Outcome |
+|---|---|---|---|
+| Dec 19 – Dec 22 11:50 (`Sessions #1–#21`) | Various | Blocked (`0%` via `hwmon` → `6e80000.pinctrl`) | **21/21 sleeps survived** (incl. 8.56 h overnight), **0 hard-resets** |
+| Dec 22 `11:57` (`Session #22`, 51 s) | After `87d2804` | **Unblocked (`100%`)** | Survived (short 51 s test) |
+| Dec 22 `13:29:51` (**Incident #1**, `Boot -4`, `80%` / `44.552 Wh`) | Pre-update (`7.3.8-26`, `dtbs 7.3-189`) | **Unblocked** | **Silent SoC hard-reset 58 min in (`14:28:04`)** → booted lid-closed and sat at LUKS prompt for **1h 41m** (`t0 = 6081 s`, unlocked `16:09:24`, `80% → 75%`) |
+| Dec 22 `17:42:42` (`Session #23`, 41.7 min) | Post-Incident #1 | **Unblocked** | Survived, but `qcom_stats` showed **`apss.count = 1` vs `cxsd.count = 9`, `aosd.count = 9`, `ddr.count = 9`** (~1 hardware CX/AOSD wake-collapse cycle every **4.6 min** while APSS stayed asleep) |
+| Dec 23 `00:29:13` (**Incident #2**, `Boot -1`, `77%` / `43.438 Wh`) | Overnight (`7.3.8-26`, `dtbs 7.3-192`) | **Unblocked** | **Silent SoC hard-reset 37 min in (`01:06:16`)** → booted lid-closed and sat awake at LUKS password prompt for **9h 10m** (`01:06:16 → 10:16:31`, burning `~4.43 W` / `40.65 Wh`, waking at **`5%` / `2.785 Wh`**) |
+
+#### Forensic verification
+- **`/sys/fs/pstore/`:** Completely empty (`0` files), ruling out a Linux kernel panic / oops and matching the PMIC/CX brownout hard-reset signature in [omacom/omarchy#21444](https://github.com/omacom/omarchy/issues/21444).
+- **Reset timestamps independently confirmed:** `journalctl -b -1` ended cleanly at `00:29:13 kernel: PM: suspend entry (deep)` with an orphaned `sleep_state` pre-sleep row in `wattbench.db`; `Boot 0` `rtc-pm8xxx` read `16:06:16 UTC` (minus SL7's `+8 h` RTC offset = **`01:06:16 AM MST`**) and `systemd-analyze` showed `9h 10min 15.720s (kernel)` (`10:16:31 − 9h 10m 16s = 01:06:15 AM MST`).
+- **Overnight `00:03 AM` pacman update ruled out:** Incident #1 (`Boot -4`, `13:29 → 14:28 PM`) happened **10 hours before** the `linux-omarchy-dtbs 7.3-189 → 7.3-192` / `omarchy-boot-systemd` update (and `dtbs 7.3-190..192` only touched Lenovo Yoga Slim 7 X2).
+- **Why battery drained to 5%:** The hard-reset itself occurred 37 min into sleep, rebooting into initramfs with the lid closed. At the LUKS password prompt, no `systemd-logind` lid-close suspend or power management exists, so the machine stayed awake burning **`~4.43 W`** for 9h 10m.
+
+#### Mitigation & fallback
+- **Applied:** `qcom_aoss.prevent_cx_collapse=1` (already compiled into `linux-omarchy 7.3.8-26` via patch `3070` from [omacom/omarchy-pkgs#5233](https://github.com/omacom/omarchy-pkgs/pull/5233)), persisted via `/etc/cmdline.d/surface-laptop-7-cx.conf` (`omarchy-boot-cmdline` + `omarchy-boot-rebuild`) and activated immediately on the running boot via `/sys/kernel/debug/qcom_aoss/prevent_cx_collapse` (`echo Y`).
+- **Expected behavior:** Holds CX at Minimum Operating Level (`{class: cx_mol, res: cx, val: mol}`) while preserving **`~99.96%` DDR collapse** (`~0.26–0.40 W` overnight draw).
+- **Escalation path if resets ever recur:** Switch to `qcom_aoss.prevent_aoss_sleep=1` (patch `2870`/`2871`) as the next fallback, and once a clean overnight sleep is verified on `prevent_cx_collapse=1`, report `microsoft,romulus13` upstream to `omacom/omarchy` (mirroring the `UX3480QA` hardware fix).
+
 ### Active Live Suspend/Resume Bugs Caught (3/3 Sleeps on `7.3.8-26`)
 1. **PR `#6255` (`3113`/`3114`) kernel `WARNING` on every resume (`t=152.4s`, `6003.9s`, `6760.4s`):**
    ```text
@@ -75,7 +100,7 @@ Back to [README](../README.md) · [Applied Tuning Log](SL7-TUNING-LOG.md) · [Up
        → pm_clk_resume → fsgen_gate_enable [snd_soc_lpass_va_macro]
          → regcache_sync_region()
    ```
-   Under active root-cause analysis for an upstream fix.
+   **Root-caused & PR filed:** [omarchy-pkgs#6400](https://github.com/omacom/omarchy-pkgs/pull/6400) (plus `pinctrl-lpass-lpi` common sleep PM backport in [#6399](https://github.com/omacom/omarchy-pkgs/pull/6399)); userspace `hwmon` trigger fixed in `wattbench` `87d2804`.
 2. **Wi-Fi PCIe L2 entry timeout on every suspend (`t=150.78s`, `6002.18s`, `6758.70s`):**
    `qcom-pcie 1c08000.pcie: Timeout waiting for L2 entry! LTSSM: 0x11` (followed on resume by `hwmon hwmon69: PM: parent phy0 should not be sleeping` and `debugfs: 'simulate_fw_crash' already exists`). Under active root-cause analysis.
 3. **Unused SPI touchscreen wake timeout:**

@@ -2,7 +2,7 @@
 
 Tracking every upstream issue, pull request, and evaluated candidate coming out of our Surface Laptop 7 (`x1e80100`) Omarchy Linux power-optimization work.
 
-*Last refreshed: 2026-12-22* — Back to [README](../README.md) · [Applied Tuning Log](SL7-TUNING-LOG.md) · [Experiments & Findings](EXPERIMENTS-AND-FINDINGS.md)
+*Last refreshed: 2026-12-23* — Back to [README](../README.md) · [Applied Tuning Log](SL7-TUNING-LOG.md) · [Experiments & Findings](EXPERIMENTS-AND-FINDINGS.md)
 
 ---
 
@@ -42,6 +42,6 @@ Tracking every upstream issue, pull request, and evaluated candidate coming out 
 
 ## Next Up in Queue
 
-1. **Overnight `CXSD`/`AOSD = 100%` sleep watt measurement** — verify actual overnight drain drop from `0.383 W` toward `< 0.23 W` now that `CXSD`/`AOSD` hit `100.00%` on `7.3.8-26`.
+1. **Overnight deep-sleep verification with `qcom_aoss.prevent_cx_collapse=1`** — confirm zero mid-sleep SoC hard-resets and measure overnight `~99.96%` DDR-collapse watt draw on `microsoft,romulus13` (`X1P-64-100`); if clean, file an upstream `omacom/omarchy` hardware fix mirroring `UX3480QA` (`omarchy#21444`).
 2. **Safe eDP PSR1 wake fix for `LGD 0x0780`** — capture `DPCD 0x107/0x170/0x2006/0x2008` and isolate `enc40 timeout pending` on a one-shot test boot.
 3. **Browser & Qualcomm Iris V4L2 decode comparison** — matched battery A/B across Firefox, Chromium, and Ardia.

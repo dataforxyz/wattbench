@@ -5,7 +5,9 @@ OS / Kernel: **Omarchy Linux `edge` (`linux-omarchy 7.3.8-26-omarchy`, baseline 
 
 Back to [README](../README.md) · [Upstream PR & Issue Tracker](UPSTREAM-TRACKER.md) · [Experiments & Findings](EXPERIMENTS-AND-FINDINGS.md)
 
-> **Important wake-safety note:** Keep the SL7 eDP PSR1 override (`msm.psr_enabled=1`) **removed** on `7.3.8-26-omarchy` (rolled back 2026-12-22 after an overnight black-screen wake; full investigation in [EXPERIMENTS-AND-FINDINGS.md](EXPERIMENTS-AND-FINDINGS.md#1-warning-edp-psr1-msmpsr_enabled1-overnight-wake-black-screen-2026-12-22)).
+> **Important sleep/wake safety notes:**
+> - Keep the SL7 eDP PSR1 override (`msm.psr_enabled=1`) **removed** on `7.3.8-26-omarchy` (rolled back 2026-12-22 after an overnight black-screen wake; see [EXPERIMENTS-AND-FINDINGS.md](EXPERIMENTS-AND-FINDINGS.md#1-warning-edp-psr1-msmpsr_enabled1-overnight-wake-black-screen-2026-12-22)).
+> - Keep `qcom_aoss.prevent_cx_collapse=1` **enabled** on `microsoft,romulus13` (`X1P-64-100`) — unlocking full `CXSD`/`AOSD` collapse caused two silent SoC hard-resets 37–58 min into deep sleep (empty `pstore`); see [Entry #14](#14-hold-cx-at-minimum-operating-level-qcom_aossprevent_cx_collapse1-to-prevent-deep-sleep-hard-resets-2026-12-23) and [EXPERIMENTS-AND-FINDINGS.md](EXPERIMENTS-AND-FINDINGS.md#2b-warning-cxsd-deep-sleep-hard-reset-on-surface-laptop-7-x1p-64-100--mitigated-by-qcom_aossprevent_cx_collapse1-2026-12-23).
 
 ---
 
@@ -21,7 +23,7 @@ Back to [README](../README.md) · [Upstream PR & Issue Tracker](UPSTREAM-TRACKER
 | **Day 3 `edge` (`7.3.8-26`) Settled Desk** | **`4.12 W`** (55% BL, 60 Hz) | **`13.5 h`** | Omarchy `edge` (`7.3.8-26` + `sl7-support 1-7`), T3 `battery-saver`, reordered `v4l2-relayd` |
 | **Day 4 PSR1 + NVMe PS4 + `teo` + Wi-Fi PS** *(PSR rolled back)* | `2.383 W` (15% BL, 60 Hz, static) | `23.4 h` (on 55.69 Wh) | Historical PSR peak (`DPU_susp = 98.4%`, `GPU_susp = 99.1%`); PSR rolled back after overnight black-screen wake |
 | **Day 4 Active Work (No PSR, `7.3.8-26`, 55% BL)** (`#17` → `#18`) | **`5.07 W`** → **`4.48 W`** (`p10 4.05 W`) | **`11.0 h`** → **`12.4 h`** | Matched to `#16` (55% BL, 60 Hz): **`-1.74 W`** vs Day 3 `#16` (`6.22 W`), `GPU_susp = 92.3%`, `cpu-sleep-0 = 93.3%`, IRQs `2,924/s`, Dark Reader off |
-| **Day 4 Deep Sleep (`#22`, `7.3.8-26`, FIXED!)** | **`100.00% CXSD` / `100.00% AOSD`** (overnight W TBD) | — | Fixed `wattbench` `hwmon` wakeup on `wsa884x` → `6e80000.pinctrl`; jumped from 21 sleeps at `0%` → **`100.00% CXSD` / `100.00% AOSD`** & `0` `regcache` warnings! |
+| **Day 4–5 Deep Sleep (`7.3.8-26`)** | `CXSD`/`AOSD` unlocked → mitigated with `prevent_cx_collapse=1` (overnight W TBD) | — | Fixed `wattbench` `hwmon` wakeup (`#22` hit `100.00% CXSD`/`AOSD` & `0` `regcache` warns), but unblocked `CXSD` triggered 37–58 min SoC hard-resets (`Boot -4`, `Boot -1`, empty `pstore`). Now holding CX at MOL via `qcom_aoss.prevent_cx_collapse=1` (`~99.96%` DDR collapse preserved). |
 
 ---
 
@@ -119,3 +121,11 @@ Back to [README](../README.md) · [Upstream PR & Issue Tracker](UPSTREAM-TRACKER
   - `~/.local/bin/omarchy-app-space`: added `--use-angle=gles-egl --force-prefers-reduced-motion` for Slack
   - `~/.local/share/applications/ardia.desktop`: Adreno GLES-EGL + Qualcomm Iris V4L2 hardware video decode/encode flags
 - **Rollback:** Remove `,WaylandExternalBeginFrameSource` from `~/.config/chromium-flags.conf` and `rm ~/.local/share/applications/ardia.desktop`.
+
+### 14. Hold CX at Minimum Operating Level (`qcom_aoss.prevent_cx_collapse=1`) to Prevent Deep-Sleep Hard-Resets (2026-12-23)
+- **Root cause:** Once `wattbench` commit `87d2804` stopped waking `6e80000.pinctrl` pre-sleep and unlocked full `CXSD`/`AOSD` collapse, the Surface Laptop 7 (`microsoft,romulus13`, `X1P-64-100`, BIOS `175.361.235`) suffered **two silent SoC hard-resets** mid-sleep within 24 hours (`Boot -4`: reset after **58 min**; `Boot -1`: reset after **37 min**, booting with lid closed and burning `77% → 5%` at the LUKS prompt over 9h 10m), with an empty `/sys/fs/pstore/`. Matches the upstream Snapdragon X CX-collapse hard-reset bug ([omacom/omarchy#21444](https://github.com/omacom/omarchy/issues/21444), [#22864](https://github.com/omacom/omarchy/issues/22864), kernel patch `3070` from [omacom/omarchy-pkgs#5233](https://github.com/omacom/omarchy-pkgs/pull/5233)). Full timeline in [EXPERIMENTS-AND-FINDINGS.md](EXPERIMENTS-AND-FINDINGS.md#2b-warning-cxsd-deep-sleep-hard-reset-on-surface-laptop-7-x1p-64-100--mitigated-by-qcom_aossprevent_cx_collapse1-2026-12-23).
+- **Mitigation:** Holds the CX rail at Minimum Operating Level (`{class: cx_mol, res: cx, val: mol}`) while keeping `~99.96%` DDR self-refresh collapse (expected `~0.26–0.40 W` overnight draw).
+- **Files / live state changed:**
+  - `/etc/cmdline.d/surface-laptop-7-cx.conf` via `sudo omarchy-boot-cmdline set surface-laptop-7-cx qcom_aoss.prevent_cx_collapse=1 && sudo omarchy-boot-rebuild` (verified present in `omarchy-f9218265-linux-omarchy-59e453ec4f68.efi` via `bootctl list`; `msm.psr_enabled` remains absent).
+  - Live current-boot protection applied immediately via `echo Y | sudo tee /sys/kernel/debug/qcom_aoss/prevent_cx_collapse` (works when Secure Boot lockdown is off; exits `0` with no kernel warnings).
+- **Rollback:** `sudo omarchy-boot-cmdline unset surface-laptop-7-cx && sudo omarchy-boot-rebuild` (and `echo N | sudo tee /sys/kernel/debug/qcom_aoss/prevent_cx_collapse` live).

@@ -20,7 +20,7 @@ Plenty of bar widgets plot live watts; `wattbench` answers **why** your laptop u
 |---|---|
 | **[docs/SL7-TUNING-LOG.md](docs/SL7-TUNING-LOG.md)** | Chronological changelog of all applied local optimizations, measured watt deltas, exact config files, and one-line rollback commands. |
 | **[docs/UPSTREAM-TRACKER.md](docs/UPSTREAM-TRACKER.md)** | Live status tracker of every upstream PR & issue we have filed (merged, open, and investigated/dropped candidates). |
-| **[docs/EXPERIMENTS-AND-FINDINGS.md](docs/EXPERIMENTS-AND-FINDINGS.md)** | Deep-dive technical investigations, ruled-out hypotheses, safety warnings (e.g., eDP PSR1 wake regression, Electron `WaylandExternalBeginFrameSource` freeze), and active bug hunts (`CXSD`/`AOSD = 0`, `7.3.8-26` audio resume `WARNING`). |
+| **[docs/EXPERIMENTS-AND-FINDINGS.md](docs/EXPERIMENTS-AND-FINDINGS.md)** | Deep-dive technical investigations, ruled-out hypotheses, safety warnings (eDP PSR1 wake regression, `CXSD` deep-sleep hard-reset + `prevent_cx_collapse=1` fix, Electron `WaylandExternalBeginFrameSource` freeze), and active bug hunts. |
 
 ---
 
@@ -38,7 +38,7 @@ Plenty of bar widgets plot live watts; `wattbench` answers **why** your laptop u
 | **Wi-Fi / BT** | Qualcomm FastConnect 7800 (`WCN7850`, `ath12k_wifi7_pci` on `1c08000.pcie`) |
 | **Front Camera** | OmniVision `OV02C10` (`libcamera` SoftISP → `v4l2-relayd` `/dev/video50`) |
 | **BIOS** | `175.361.235` (`08/05/2026`) |
-| **OS / Channel** | Omarchy Linux (`edge`, `omarchy-dev 4.6.0.r9540`, `microsoft-surface-laptop-7-support 1-7`) |
+| **OS / Channel** | Omarchy Linux (`edge`, `omarchy-dev 4.6.0.r9555`, `microsoft-surface-laptop-7-support 1-7`) |
 | **Kernel** | `linux-omarchy-aarch64 7.3.8-26-omarchy` (baseline started on `7.3.6-47-omarchy`) |
 
 ---
@@ -52,7 +52,7 @@ Plenty of bar widgets plot live watts; `wattbench` answers **why** your laptop u
 | **Day 3 Active Media+Work** (`#16`, 55% BL, `7.3.6`) | `6.22 W` (`p10 5.37 W`) | `8.9 h` | Event-driven bar widgets (47 → 0.25 forks/s) + `sl7-hold.py` POLLIN fix |
 | **Day 4 Active Work (No PSR, `7.3.8-26`, 55% BL)** (`#18`) | **`4.48 W`** (`p10 4.05 W`) | **`12.4 h`** | Matched to `#16`: **`-1.74 W`**, `GPU_susp 92.3%`, `cpu-sleep-0 93.3%`, Dark Reader off |
 | **Day 4 Static Floor w/ PSR1** *(rolled back — see findings)* | `2.383 W` (15% BL, 60 Hz) | `23.4 h` | Historical PSR peak (`DPU_susp 98.4%`, `GPU_susp 99.1%`); rolled back after overnight wake black screen |
-| **Deep Sleep (`deep`) — UNLOCKED!** | **`100.00% CXSD` / `100.00% AOSD`** (Session `#22`, `46.74 s`, was `0.383 W` @ `0%`) | — | Fixed `wattbench` `hwmon` read waking `wsa884x` → `6e80000.pinctrl` < 0.5 s before suspend; `CXSD`/`AOSD` jumped `0% → 100.00%` & `regcache.c:530` WARN vanished! Overnight watt measurement next. |
+| **Deep Sleep (`deep`) — CXSD Hard-Reset Mitigated** | **`qcom_aoss.prevent_cx_collapse=1`** (overnight W TBD; prior baseline `0.383 W`) | — | Fixing `wattbench` `hwmon` wakeup unlocked `100.00% CXSD`/`AOSD` & cleared `regcache.c:530` WARN, but unblocked `CXSD` caused 37–58 min SoC hard-resets (empty `pstore`, matching `omarchy#21444`). Mitigated with `prevent_cx_collapse=1` (`~99.96%` DDR collapse preserved). |
 
 ---
 
@@ -72,7 +72,7 @@ wattbench/
 
 ## Planned Additions
 
-- **Deep-sleep `CXSD`/`AOSD` breakthrough:** Track every hardware binary-search step until `CXSD` & `AOSD` collapse works on `romulus13` (`< 0.23 W` sleep).
+- **Deep-sleep stability & overnight watt measurement:** Verify clean overnight deep sleep on `microsoft,romulus13` with `qcom_aoss.prevent_cx_collapse=1` (`~99.96%` DDR collapse, zero mid-sleep hard-resets) and upstream the SL7 boot parameter if verified.
 - **Safe eDP PSR1 wake fix:** Capture `DPCD 0x107/0x170/0x2006/0x2008` on a one-shot test boot to isolate the `LGD 0x0780` `enc40 timeout pending` black-screen wake bug and re-enable 20+ hour idle safely.
 - **`7.3.8-26` audio resume `WARNING` & Wi-Fi PCIe L2 timeout fixes:** Root-cause and upstream fixes for the PR `#6255` `regcache_sync_region` resume warning and `1c08000.pcie` `LTSSM: 0x11` L2 timeout.
 - **Browser & hardware video decode comparisons:** Matched same-page / video battery A/B across Firefox, Chromium, and Ardia (with Qualcomm Iris V4L2 decode enabled).
