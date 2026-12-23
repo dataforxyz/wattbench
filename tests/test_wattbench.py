@@ -286,6 +286,61 @@ class TestStorageAndDiff(unittest.TestCase):
                 self.assertEqual(filtered["awake_by_kernel_profile"][0]["power_profile"], "power-saver")
                 self.assertIn("profile=power-saver", format_report(filtered, markdown=False))
 
+    def test_unfinished_sleep_hard_reset_detection_and_archival(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "test.db"
+            now = time.time()
+            pre_ts = now - 7200.0
+            boot_ts = now - 3600.0
+            with WattbenchStore(db) as store:
+                # 1. Sleep started before boot_ts and never completed (mid-sleep hard reset)
+                store.record_sleep_pre(
+                    {
+                        "timestamp": pre_ts,
+                        "system": {"kernel": "7.3.8-26-omarchy", "mem_sleep": "deep"},
+                        "battery": {"capacity_pct": 77, "energy_now_wh": 43.44},
+                    },
+                    boot_time=boot_ts,
+                )
+
+                # Normal in-progress sleep (boot_time before pre_ts) must NOT be flagged
+                rep_normal = store.query_report(days=7, boot_time=pre_ts - 600.0)
+                self.assertIsNone(rep_normal["unfinished_sleep"])
+
+                # With boot_ts after pre_ts, report flags unfinished_sleep in plain & Markdown
+                rep_reset = store.query_report(days=7, boot_time=boot_ts)
+                self.assertIsNotNone(rep_reset["unfinished_sleep"])
+                self.assertEqual(rep_reset["unfinished_sleep"]["capacity_pct"], 77)
+                self.assertAlmostEqual(rep_reset["unfinished_sleep"]["elapsed_to_boot_sec"], 3600.0, places=0)
+                txt = format_report(rep_reset, markdown=False)
+                md = format_report(rep_reset, markdown=True)
+                self.assertIn("likely mid-sleep hard reset", txt)
+                self.assertIn("43.44 Wh", txt)
+                self.assertIn("**WARNING:** Unfinished sleep", md)
+
+                # 2. Next sleep-pre must archive the pre-boot orphan instead of silently overwriting it
+                store.record_sleep_pre(
+                    {
+                        "timestamp": now - 300.0,
+                        "system": {"kernel": "7.3.8-26-omarchy", "mem_sleep": "deep"},
+                        "battery": {"capacity_pct": 90, "energy_now_wh": 50.0},
+                    },
+                    boot_time=boot_ts,
+                )
+
+                rep_after = store.query_report(days=7, boot_time=boot_ts)
+                # New sleep_state is from this boot, so no longer flagged as unfinished
+                self.assertIsNone(rep_after["unfinished_sleep"])
+                # Previous hard-reset sleep is preserved in sleep_sessions
+                self.assertEqual(len(rep_after["sleep_sessions"]), 1)
+                archived = rep_after["sleep_sessions"][0]
+                self.assertEqual(archived["mem_sleep"], "deep (hard-reset)")
+                self.assertEqual(archived["cap_pre"], 77)
+                self.assertIsNone(archived["cap_post"])
+                txt_after = format_report(rep_after, markdown=False)
+                self.assertIn("hard resets: 1", txt_after)
+                self.assertIn("[HARD RESET!]", txt_after)
+
 
 if __name__ == "__main__":
     unittest.main()

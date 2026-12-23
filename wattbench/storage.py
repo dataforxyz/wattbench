@@ -10,6 +10,17 @@ from pathlib import Path
 from typing import Any
 
 
+def _system_boot_time(proc_stat: Path = Path("/proc/stat")) -> float | None:
+    """Return Linux system boot timestamp (Unix seconds) from /proc/stat btime."""
+    try:
+        for line in proc_stat.read_text(encoding="utf-8", errors="ignore").splitlines():
+            if line.startswith("btime "):
+                return float(int(line.split()[1]))
+    except (OSError, ValueError, IndexError):
+        return None
+    return None
+
+
 def default_db_path() -> Path:
     env_db = os.environ.get("WATTBENCH_DB")
     if env_db:
@@ -228,7 +239,46 @@ class WattbenchStore:
         self.conn.commit()
         return int(cur.lastrowid)
 
-    def record_sleep_pre(self, snap: dict[str, Any]) -> None:
+    def _archive_orphaned_sleep_state(self, boot_time: float | None = None) -> bool:
+        """Archive an unfinished sleep_state predating boot_time into sleep_sessions."""
+        eff_boot = _system_boot_time() if boot_time is None else boot_time
+        if eff_boot is None:
+            return False
+        row = self.conn.execute("SELECT * FROM sleep_state WHERE id = 1").fetchone()
+        if not row or row["pre_ts"] is None:
+            return False
+        pre_ts = float(row["pre_ts"])
+        if pre_ts >= eff_boot:
+            return False
+
+        mem_sleep = row["mem_sleep"] or "unknown"
+        if "(hard-reset)" not in mem_sleep:
+            mem_sleep = f"{mem_sleep} (hard-reset)"
+        duration_sec = max(0.0, float(eff_boot) - pre_ts)
+        self.conn.execute(
+            """
+            INSERT INTO sleep_sessions (
+                pre_ts, post_ts, duration_sec, kernel, mem_sleep,
+                cap_pre, cap_post, energy_pre_wh, energy_post_wh,
+                energy_lost_mwh, avg_sleep_w, pct_per_hour,
+                suspicious_short_wake, qcom_delta_json
+            ) VALUES (?, ?, ?, ?, ?, ?, NULL, ?, NULL, NULL, NULL, NULL, 0, '{}')
+            """,
+            (
+                pre_ts,
+                float(eff_boot),
+                duration_sec,
+                row["kernel"],
+                mem_sleep,
+                row["capacity_pct"],
+                row["energy_wh"],
+            ),
+        )
+        self.conn.execute("DELETE FROM sleep_state WHERE id = 1")
+        return True
+
+    def record_sleep_pre(self, snap: dict[str, Any], boot_time: float | None = None) -> None:
+        self._archive_orphaned_sleep_state(boot_time=boot_time)
         bat = snap.get("battery", {})
         sys_info = snap.get("system", {})
         self.conn.execute(
@@ -323,7 +373,12 @@ class WattbenchStore:
             "qcom_delta": qcom_delta,
         }
 
-    def query_report(self, days: int = 30, power_profile: str | None = None) -> dict[str, Any]:
+    def query_report(
+        self,
+        days: int = 30,
+        power_profile: str | None = None,
+        boot_time: float | None = None,
+    ) -> dict[str, Any]:
         cutoff = time.time() - (days * 86400.0)
 
         sql = """
@@ -366,6 +421,27 @@ class WattbenchStore:
             (cutoff,),
         ).fetchall()
 
+        unfinished_sleep = None
+        eff_boot = _system_boot_time() if boot_time is None else boot_time
+        state_row = self.conn.execute("SELECT * FROM sleep_state WHERE id = 1").fetchone()
+        if (
+            state_row
+            and state_row["pre_ts"] is not None
+            and eff_boot is not None
+            and float(state_row["pre_ts"]) < eff_boot
+            and (float(state_row["pre_ts"]) >= cutoff or eff_boot >= cutoff)
+        ):
+            pre_ts = float(state_row["pre_ts"])
+            unfinished_sleep = {
+                "pre_ts": pre_ts,
+                "boot_ts": float(eff_boot),
+                "elapsed_to_boot_sec": round(max(0.0, float(eff_boot) - pre_ts), 1),
+                "kernel": state_row["kernel"],
+                "mem_sleep": state_row["mem_sleep"],
+                "capacity_pct": state_row["capacity_pct"],
+                "energy_wh": state_row["energy_wh"],
+            }
+
         runs = self.list_runs(limit=15)
 
         return {
@@ -374,6 +450,7 @@ class WattbenchStore:
             "awake_by_kernel": by_kernel,
             "awake_by_kernel_profile": awake_by_kernel_profile,
             "sleep_sessions": [dict(r) for r in sleep_rows],
+            "unfinished_sleep": unfinished_sleep,
             "recent_runs": runs,
         }
 

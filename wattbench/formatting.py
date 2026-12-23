@@ -332,22 +332,49 @@ def format_report(rep: dict[str, Any], markdown: bool = False) -> str:
                 )
 
     sleeps = rep["sleep_sessions"]
+    unfinished = rep.get("unfinished_sleep")
     lines.append("")
     lines.append("### Suspend Drain Sessions" if markdown else "Suspend Drain Sessions:")
+    if unfinished:
+        elapsed_h = unfinished["elapsed_to_boot_sec"] / 3600.0
+        if markdown:
+            lines.append(
+                f"> **WARNING:** Unfinished sleep from `{_fmt_ts(unfinished['pre_ts'])}` "
+                f"(`{unfinished.get('kernel') or '-'}`, `{unfinished.get('mem_sleep') or '-'}`, "
+                f"{_fmt(unfinished.get('capacity_pct'), '%', 0)} / {_fmt(unfinished.get('energy_wh'), ' Wh')}) "
+                f"— predates current boot `{_fmt_ts(unfinished['boot_ts'])}` ({elapsed_h:.2f}h gap; likely mid-sleep hard reset)."
+            )
+            lines.append("")
+        else:
+            lines.append(
+                f"  [WARN] Unfinished sleep from {_fmt_ts(unfinished['pre_ts'])} "
+                f"({unfinished.get('kernel') or '-'}, {unfinished.get('mem_sleep') or '-'}, "
+                f"{_fmt(unfinished.get('capacity_pct'), '%', 0)} / {_fmt(unfinished.get('energy_wh'), ' Wh')}) "
+                f"— predates current boot {_fmt_ts(unfinished['boot_ts'])} ({elapsed_h:.2f}h gap; likely mid-sleep hard reset!)"
+            )
     if not sleeps:
-        lines.append("  No suspend sessions logged yet. Install `systemd/wattbench-sleep-hook` to track overnight drain.")
+        if not unfinished:
+            lines.append("  No suspend sessions logged yet. Install `systemd/wattbench-sleep-hook` to track overnight drain.")
     else:
         short_wakes = sum(1 for s in sleeps if s["suspicious_short_wake"])
+        hard_resets = sum(1 for s in sleeps if "(hard-reset)" in (s.get("mem_sleep") or ""))
         valid_w = [s["avg_sleep_w"] for s in sleeps if s["avg_sleep_w"] is not None and not s["suspicious_short_wake"]]
+        hr_str = f", hard resets: {hard_resets}" if hard_resets else ""
         if valid_w:
             lines.append(
-                f"  Sessions: {len(sleeps)} (short wakes <2m: {short_wakes}) | "
+                f"  Sessions: {len(sleeps)} (short wakes <2m: {short_wakes}{hr_str}) | "
                 f"Median sleep draw: {statistics.median(valid_w):.3f} W"
             )
         else:
-            lines.append(f"  Sessions: {len(sleeps)} (short wakes <2m: {short_wakes})")
+            lines.append(f"  Sessions: {len(sleeps)} (short wakes <2m: {short_wakes}{hr_str})")
         for s in sleeps[:8]:
             hrs = s["duration_sec"] / 3600.0
+            if "(hard-reset)" in (s.get("mem_sleep") or ""):
+                lines.append(
+                    f"  {_fmt_ts(s['pre_ts'])} -> {_fmt_ts(s['post_ts'])}  {hrs:5.2f}h ({s['mem_sleep']})  "
+                    f"pre {_fmt(s['cap_pre'], '%', 0)} / {_fmt(s['energy_pre_wh'], ' Wh')}  [HARD RESET!]"
+                )
+                continue
             flag = " [SHORT WAKE!]" if s["suspicious_short_wake"] else ""
             q_str = ""
             if s.get("qcom_delta_json") and s["duration_sec"] > 0:
