@@ -37,12 +37,15 @@ Back to [README](../README.md) · [Upstream PR & Issue Tracker](UPSTREAM-TRACKER
 - **Upstream reference:** Matches Omarchy discussion [omacom/omarchy#19747](https://github.com/omacom/omarchy/discussions/19747).
 - **Rollback:** Toggle off in the top-right Power popup, or `omarchy plugin enable omarchy.power && omarchy plugin disable dxyz.power`.
 
-### 2. Wi-Fi Power Save ON (`wlP4p1s0`, Qualcomm FastConnect 7800 / `ath12k_wifi7_pci`) (2026-12-19 → Updated 2026-12-22)
+### 2. Wi-Fi Power Save — Global AC/Battery-Aware (`wlP4p1s0`, Qualcomm FastConnect 7800 / WCN7850) (2026-12-19 → Updated 2026-12-23)
 - **Measured win:** **`-0.21 W`** (`#6` → `#7`), gateway ping on `7.3.8-26`: `4.45 ms → 4.55 ms` avg (`+0.10 ms`, `0%` packet loss).
 - **Files changed:**
-  - `/etc/NetworkManager/conf.d/zz-sl7-wifi-powersave.conf` (added 2026-12-19, **removed 2026-12-21** after moving to Omarchy `edge` so `omarchy-network-wifi-powersave` owns global policy).
-  - **2026-12-22:** Enabled per-connection NM override `802-11-wireless.powersave=3` (`enable`) on `MomHATESwifi` (`0a82f62f-d162-4137-94f7-5cc0f2f43e21`), cleanly respected by `omarchy-network-wifi-powersave`.
-- **Rollback:** `sudo nmcli con modify 0a82f62f-d162-4137-94f7-5cc0f2f43e21 802-11-wireless.powersave 0 && sudo omarchy-network-wifi-powersave auto`.
+  - Removed the earlier per-SSID `MomHATESwifi` override (`802-11-wireless.powersave` reset to `0 (default)` so all SSIDs behave consistently).
+  - Installed global AC/battery-aware WCN7850 (`17cb:1107`) rule running cleanly after `omarchy-network-wifi-powersave` (sharing `/run/omarchy-wifi-powersave.lock`, respecting explicit per-SSID overrides, `on` on battery / `off` on AC across every SSID):
+    - `/usr/local/bin/sl7-wifi-powersave`
+    - `/etc/NetworkManager/dispatcher.d/95-sl7-wifi-powersave` (runs after `90-omarchy-wifi-powersave`)
+    - `/etc/udev/rules.d/99-zz-sl7-wifi-powersave.rules` (`udevadm verify`: 1/1 pass)
+- **Rollback:** `sudo rm /usr/local/bin/sl7-wifi-powersave /etc/NetworkManager/dispatcher.d/95-sl7-wifi-powersave /etc/udev/rules.d/99-zz-sl7-wifi-powersave.rules && sudo udevadm control --reload && sudo omarchy-network-wifi-powersave auto`.
 
 ### 3. PCIe Runtime PM `auto` (`ath12k_wifi7_pci` + `nvme`) (2026-12-19)
 - **Measured win:** **`-0.72 W` (`-12.0%`, `+1.3 h`, `-753 IRQs/s`)** (`#7: ab-wifi-on` `6.03 W` → `#8: ab-pcie-auto` `5.31 W`).
