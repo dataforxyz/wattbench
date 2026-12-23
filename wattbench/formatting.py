@@ -290,29 +290,46 @@ def format_diff(diff: dict[str, Any], markdown: bool = False) -> str:
 
 def format_report(rep: dict[str, Any], markdown: bool = False) -> str:
     days = rep["days"]
+    profile_filter = rep.get("profile_filter")
     lines: list[str] = []
-    title = f"wattbench {days}-day report"
+    suffix = f" (profile={profile_filter})" if profile_filter else ""
+    title = f"wattbench {days}-day report{suffix}"
     lines.append(f"## {title}" if markdown else f"{title}\n" + "=" * len(title))
 
-    awake = rep["awake_by_kernel"]
+    awake_kp = rep.get("awake_by_kernel_profile")
+    if awake_kp is None:
+        awake_kp = [
+            {"kernel": kernel, "power_profile": "all", "samples": rows}
+            for kernel, rows in rep.get("awake_by_kernel", {}).items()
+        ]
+
     lines.append("")
-    lines.append("### Awake Power by Kernel (passive samples)" if markdown else "Awake Power by Kernel (passive samples):")
-    if not awake:
+    header = "Awake Power by Kernel & Profile (passive samples)"
+    lines.append(f"### {header}" if markdown else f"{header}:")
+    if not awake_kp:
         lines.append("  No passive battery samples yet. Enable `wattbench-logger.timer` or run `wattbench sample`.")
     else:
         if markdown:
-            lines.append("| Kernel | Samples | Median W | Mean W | Est. Full Hours |")
-            lines.append("|---|---:|---:|---:|---:|")
-        for kernel, rows in awake.items():
-            ws = [r["discharge_w"] for r in rows]
+            lines.append("| Kernel | Profile | Samples | Median W | Mean W | p90 W | Est. Full Hours |")
+            lines.append("|---|---|---:|---:|---:|---:|---:|")
+        for group in awake_kp:
+            kernel = group["kernel"]
+            profile = group["power_profile"]
+            rows = group["samples"]
+            ws = sorted(r["discharge_w"] for r in rows)
             med = statistics.median(ws)
             avg = statistics.fmean(ws)
+            p90 = ws[min(len(ws) - 1, int(len(ws) * 0.9))]
             full_whs = [r["energy_full_wh"] for r in rows if r["energy_full_wh"]]
             est_h = (statistics.median(full_whs) / med) if full_whs and med > 0.05 else None
             if markdown:
-                lines.append(f"| `{kernel}` | {len(ws)} | {med:.2f} W | {avg:.2f} W | {_fmt(est_h, ' h', 1)} |")
+                lines.append(
+                    f"| `{kernel}` | `{profile}` | {len(ws)} | {med:.2f} W | {avg:.2f} W | {p90:.2f} W | {_fmt(est_h, ' h', 1)} |"
+                )
             else:
-                lines.append(f"  {kernel:<28s} n={len(ws):<5d} med={med:5.2f}W  mean={avg:5.2f}W  est={_fmt(est_h, 'h', 1)}")
+                lines.append(
+                    f"  {kernel:<24s} {profile:<12s} n={len(ws):<5d} med={med:5.2f}W  mean={avg:5.2f}W  p90={p90:5.2f}W  est={_fmt(est_h, 'h', 1)}"
+                )
 
     sleeps = rep["sleep_sessions"]
     lines.append("")

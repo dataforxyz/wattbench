@@ -323,22 +323,39 @@ class WattbenchStore:
             "qcom_delta": qcom_delta,
         }
 
-    def query_report(self, days: int = 30) -> dict[str, Any]:
+    def query_report(self, days: int = 30, power_profile: str | None = None) -> dict[str, Any]:
         cutoff = time.time() - (days * 86400.0)
 
-        sample_rows = self.conn.execute(
-            """
-            SELECT kernel, discharge_w, energy_full_wh, brightness_pct, refresh_hz
+        sql = """
+            SELECT kernel, power_profile, discharge_w, energy_full_wh, brightness_pct, refresh_hz
             FROM samples
             WHERE ts >= ? AND status = 'Discharging' AND discharge_w IS NOT NULL AND discharge_w > 0.05
-            ORDER BY ts ASC
-            """,
-            (cutoff,),
-        ).fetchall()
+        """
+        params: list[Any] = [cutoff]
+        if power_profile:
+            sql += " AND power_profile = ?"
+            params.append(power_profile)
+        sql += " ORDER BY ts ASC"
+
+        sample_rows = self.conn.execute(sql, params).fetchall()
 
         by_kernel: dict[str, list[dict[str, Any]]] = {}
+        by_kp: dict[tuple[str, str], list[dict[str, Any]]] = {}
         for r in sample_rows:
-            by_kernel.setdefault(r["kernel"] or "unknown", []).append(dict(r))
+            d = dict(r)
+            k = d.get("kernel") or "unknown"
+            p = d.get("power_profile") or "unknown"
+            by_kernel.setdefault(k, []).append(d)
+            by_kp.setdefault((k, p), []).append(d)
+
+        profile_order = {"power-saver": 0, "balanced": 1, "performance": 2}
+        awake_by_kernel_profile = [
+            {"kernel": k, "power_profile": p, "samples": rows}
+            for (k, p), rows in sorted(
+                by_kp.items(),
+                key=lambda item: (item[0][0], profile_order.get(item[0][1], 99), item[0][1]),
+            )
+        ]
 
         sleep_rows = self.conn.execute(
             """
@@ -353,7 +370,9 @@ class WattbenchStore:
 
         return {
             "days": days,
+            "profile_filter": power_profile,
             "awake_by_kernel": by_kernel,
+            "awake_by_kernel_profile": awake_by_kernel_profile,
             "sleep_sessions": [dict(r) for r in sleep_rows],
             "recent_runs": runs,
         }

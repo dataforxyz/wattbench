@@ -244,6 +244,48 @@ class TestStorageAndDiff(unittest.TestCase):
                 txt = format_report(rep, markdown=False)
                 self.assertIn("0.300 W", txt)
 
+    def test_report_splits_and_filters_by_power_profile(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "test.db"
+            now = time.time()
+            with WattbenchStore(db) as store:
+                for i, w in enumerate((4.4, 4.5, 4.6)):
+                    store.save_sample({
+                        "timestamp": now - 600 + i * 60,
+                        "system": {"kernel": "7.3.8-26-omarchy", "power_profile": "power-saver"},
+                        "battery": {"status": "Discharging", "capacity_pct": 80, "discharge_w": w, "net_power_w": -w, "energy_now_wh": 44.0, "energy_full_wh": 55.69},
+                        "display": {"backlight_pct": 55.0, "primary_refresh_hz": 60.0},
+                        "thermals": {"max_fan_rpm": 0, "temps_c": {"cpu": 38.0}},
+                    })
+                for i, w in enumerate((20.0, 22.0, 45.0)):
+                    store.save_sample({
+                        "timestamp": now - 300 + i * 60,
+                        "system": {"kernel": "7.3.8-26-omarchy", "power_profile": "performance"},
+                        "battery": {"status": "Discharging", "capacity_pct": 50, "discharge_w": w, "net_power_w": -w, "energy_now_wh": 28.0, "energy_full_wh": 55.69},
+                        "display": {"backlight_pct": 55.0, "primary_refresh_hz": 120.0},
+                        "thermals": {"max_fan_rpm": 5000, "temps_c": {"cpu": 92.0}},
+                    })
+
+                rep = store.query_report(days=7)
+                groups = {(g["kernel"], g["power_profile"]): g["samples"] for g in rep["awake_by_kernel_profile"]}
+                self.assertEqual(len(groups[("7.3.8-26-omarchy", "power-saver")]), 3)
+                self.assertEqual(len(groups[("7.3.8-26-omarchy", "performance")]), 3)
+
+                txt = format_report(rep, markdown=False)
+                self.assertIn("power-saver", txt)
+                self.assertIn("performance", txt)
+                self.assertIn("4.50W", txt)
+                self.assertIn("22.00W", txt)
+
+                md = format_report(rep, markdown=True)
+                self.assertIn("| `7.3.8-26-omarchy` | `power-saver` | 3 | 4.50 W |", md)
+                self.assertIn("| `7.3.8-26-omarchy` | `performance` | 3 | 22.00 W |", md)
+
+                filtered = store.query_report(days=7, power_profile="power-saver")
+                self.assertEqual(len(filtered["awake_by_kernel_profile"]), 1)
+                self.assertEqual(filtered["awake_by_kernel_profile"][0]["power_profile"], "power-saver")
+                self.assertIn("profile=power-saver", format_report(filtered, markdown=False))
+
 
 if __name__ == "__main__":
     unittest.main()
