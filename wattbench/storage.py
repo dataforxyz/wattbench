@@ -9,6 +9,8 @@ import time
 from pathlib import Path
 from typing import Any
 
+from .screen_time import MAX_GAP_SEC, estimate_screen_time
+
 
 def _system_boot_time(proc_stat: Path = Path("/proc/stat")) -> float | None:
     """Return Linux system boot timestamp (Unix seconds) from /proc/stat btime."""
@@ -75,7 +77,8 @@ CREATE TABLE IF NOT EXISTS samples (
     cpu_max_temp_c REAL,
     extra_json TEXT,
     screen_state TEXT NOT NULL DEFAULT 'unknown',
-    lid_state TEXT NOT NULL DEFAULT 'unknown'
+    lid_state TEXT NOT NULL DEFAULT 'unknown',
+    monotonic_sec REAL
 );
 
 CREATE TABLE IF NOT EXISTS sleep_state (
@@ -123,20 +126,24 @@ class WattbenchStore:
         self._upgrade_samples()
 
     def _upgrade_samples(self) -> None:
-        """Add display fields to existing logs without guessing past states."""
+        """Extend old logs without guessing past display states or clock readings."""
         def columns() -> set[str]:
             return {r["name"] for r in self.conn.execute("PRAGMA table_info(samples)")}
 
-        fields = ("screen_state", "lid_state")
+        fields = {
+            "screen_state": "TEXT NOT NULL DEFAULT 'unknown'",
+            "lid_state": "TEXT NOT NULL DEFAULT 'unknown'",
+            "monotonic_sec": "REAL",
+        }
         if set(fields) <= columns():
             return
         # The timer and an interactive report may open the old DB together.
         with self.conn:
             self.conn.execute("BEGIN IMMEDIATE")
             existing = columns()
-            for field in fields:
+            for field, definition in fields.items():
                 if field not in existing:
-                    self.conn.execute(f"ALTER TABLE samples ADD COLUMN {field} TEXT NOT NULL DEFAULT 'unknown'")
+                    self.conn.execute(f"ALTER TABLE samples ADD COLUMN {field} {definition}")
 
     def close(self) -> None:
         self.conn.close()
@@ -240,8 +247,8 @@ class WattbenchStore:
                 ts, kernel, status, capacity_pct, discharge_w, net_power_w,
                 energy_now_wh, energy_full_wh, brightness_pct, refresh_hz,
                 power_profile, max_fan_rpm, cpu_max_temp_c, extra_json,
-                screen_state, lid_state
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                screen_state, lid_state, monotonic_sec
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 snap.get("timestamp", time.time()),
@@ -260,6 +267,7 @@ class WattbenchStore:
                 json.dumps(extra),
                 disp.get("screen_state") or "unknown",
                 disp.get("lid_state") or "unknown",
+                snap.get("monotonic_sec"),
             ),
         )
         self.conn.commit()
@@ -408,15 +416,16 @@ class WattbenchStore:
         screen_state: str | None = None,
         lid_state: str | None = None,
     ) -> dict[str, Any]:
-        cutoff = time.time() - (days * 86400.0)
+        now = time.time()
+        cutoff = now - (days * 86400.0)
 
         sql = """
             SELECT ts, kernel, power_profile, discharge_w, energy_full_wh, brightness_pct, refresh_hz,
                    screen_state, lid_state
             FROM samples
-            WHERE ts >= ? AND status = 'Discharging' AND discharge_w IS NOT NULL AND discharge_w > 0.05
+            WHERE ts BETWEEN ? AND ? AND status = 'Discharging' AND discharge_w IS NOT NULL AND discharge_w > 0.05
         """
-        params: list[Any] = [cutoff]
+        params: list[Any] = [cutoff, now]
         if power_profile:
             sql += " AND power_profile = ?"
             params.append(power_profile)
@@ -448,13 +457,16 @@ class WattbenchStore:
             )
         ]
 
+        # The first screen interval can begin just before the cutoff. A
+        # short sleep there invalidates the pair even if it ended before
+        # the report window and belongs outside the sleep history.
         sleep_rows = self.conn.execute(
             """
             SELECT * FROM sleep_sessions
-            WHERE post_ts >= ?
+            WHERE post_ts BETWEEN ? AND ?
             ORDER BY post_ts DESC
             """,
-            (cutoff,),
+            (cutoff - MAX_GAP_SEC, now),
         ).fetchall()
 
         unfinished_sleep = None
@@ -478,6 +490,19 @@ class WattbenchStore:
                 "energy_wh": state_row["energy_wh"],
             }
 
+        # Duration needs the complete timeline, including charging, missing
+        # watt readings and the sample just before the window boundary.
+        timeline = self.conn.execute(
+            """
+            SELECT id, ts, monotonic_sec, kernel, status, screen_state, lid_state
+            FROM samples WHERE ts BETWEEN ? AND ? ORDER BY ts, id
+            """,
+            (cutoff - MAX_GAP_SEC, now),
+        )
+        screen_time = estimate_screen_time(
+            timeline, cutoff, now, sleep_rows, eff_boot,
+            state_row["pre_ts"] if state_row else None,
+        )
         runs = self.list_runs(limit=15)
 
         return {
@@ -485,9 +510,10 @@ class WattbenchStore:
             "profile_filter": power_profile,
             "screen_filter": screen_state,
             "lid_filter": lid_state,
+            "screen_time": screen_time,
             "awake_by_kernel": by_kernel,
             "awake_by_kernel_profile": awake_by_kernel_profile,
-            "sleep_sessions": [dict(r) for r in sleep_rows],
+            "sleep_sessions": [dict(r) for r in sleep_rows if r["post_ts"] >= cutoff],
             "unfinished_sleep": unfinished_sleep,
             "recent_runs": runs,
         }

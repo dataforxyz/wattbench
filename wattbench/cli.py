@@ -69,8 +69,8 @@ def _build_parser() -> argparse.ArgumentParser:
     p_sleep.add_argument("phase", choices=["pre", "post"], help="Suspend hook phase")
 
     # report
-    p_rep = sub.add_parser("report", help="Summarize awake power by kernel, profile, screen and lid, plus sleep and benchmarks")
-    p_rep.add_argument("--days", type=int, default=30, help="Lookback window in days (default: 30)")
+    p_rep = sub.add_parser("report", help="Summarize screen time, awake power, suspend drain and benchmarks")
+    p_rep.add_argument("--days", type=int, default=30, help="Rolling lookback window in days (default: 30)")
     p_rep.add_argument("--profile", type=str, default=None, help="Filter awake power samples by power profile (e.g. power-saver, balanced, performance)")
     p_rep.add_argument("--screen", choices=["on", "off", "unknown"], help="Filter awake samples by display power")
     p_rep.add_argument("--lid", choices=["open", "closed", "unknown"], help="Filter awake samples by lid position")
@@ -184,6 +184,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.command == "report":
+        if args.days < 1:
+            parser.error("--days must be positive")
         with WattbenchStore(args.db) as store:
             rep = store.query_report(
                 days=args.days, power_profile=args.profile, screen_state=args.screen, lid_state=args.lid,

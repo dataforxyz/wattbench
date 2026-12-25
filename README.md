@@ -86,7 +86,7 @@ wattbench/
 - **`wattbench bench <label>`** — Controlled timed battery benchmarks (`idle`, `video`, `browsing`, `work`, `custom`) storing median/mean/p10/p90 watts, implied full-charge hours, CPU idle residency %, GPU runtime-suspend %, top CPU processes, top IRQs, and full environment fingerprint in SQLite.
 - **`wattbench diff <a> <b>`** — Clean A/B comparison between any two runs with `--markdown` output ready to paste into GitHub issues/PRs.
 - **`wattbench sample` + `wattbench sleep-hook`** — Lightweight systemd timer (passive awake tracking per kernel) and `systemd-sleep` hook (overnight suspend drain in `W` and `%/hr`, Qualcomm `AOSD`/`CXSD`/`DDR` deltas, and spontaneous wake-loop detection).
-- **`wattbench report`** — Awake battery draw by kernel, power profile, screen power and lid position, plus separate suspend history and benchmarks.
+- **`wattbench report`** — Estimated screen time, awake battery draw by kernel, power profile, screen power and lid position, plus separate suspend history and benchmarks.
 
 ## Quickstart
 
@@ -135,6 +135,7 @@ python3 -m wattbench doctor
 5. **Track trends across kernel updates & overnight suspend:**
    ```bash
    wattbench report --days 30
+   wattbench report --days 1
    wattbench report --days 7 --profile power-saver --screen on --lid open
    wattbench report --days 7 --screen off --lid closed
    ```
@@ -154,12 +155,27 @@ in `samples.extra_json`. Lid position comes from ACPI or a lid switch
 tracked by systemd-logind. Unavailable readings and older samples appear
 as `unknown`.
 
-The `--screen`, `--lid` and `--profile` filters apply only to awake battery
-samples. The terminal and Markdown reports split these samples by state.
-JSON keeps the existing kernel and profile groups and includes the state
-and timestamp on each row. A sample describes one instant, so a gap in
-the log cannot establish screen-off time. The sleep hook tracks suspend
-separately without querying displays.
+### Reading the daily screen-time estimate
+
+`wattbench report --days 1` covers the preceding 24 hours. It shows total
+screen-on time and the portion recorded while discharging. It also reports
+awake time with the screen off, including time on battery with the lid
+closed. Confirmed suspend is counted separately. The `--screen`, `--lid`
+and `--profile` filters narrow the power breakdown only. Screen time always
+covers the whole window, including charging and missing watt readings.
+
+Only consecutive readings at most 90 seconds apart with known screen
+states count. Transitions are estimated halfway between readings. A
+monotonic clock, boot boundaries and suspend records help reject intervals
+that cross short sleeps, reboots or clock corrections. The estimate stops
+at the last reading. Gaps, legacy data and unfinished sleeps stay unknown.
+Check the duration of known screen state before comparing days.
+
+For automation, `wattbench report --days 1 --json` exposes durations in
+seconds under `screen_time`. Use `on_sec`, `on_while_discharging_sec` and
+`off_while_discharging_sec` for the totals. If `known_sec` is zero, screen
+time is unavailable. The sum of `known_sec`, `suspended_sec` and
+`unknown_sec` covers the requested window.
 
 ## Optional: Overnight Suspend Drain & Qualcomm `qcom_stats` Hook
 

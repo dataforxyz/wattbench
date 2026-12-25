@@ -304,6 +304,38 @@ def _display_groups(groups: list[dict[str, Any]]) -> Iterator[tuple[str, str, st
             yield group["kernel"], group["power_profile"], screen, lid, rows
 
 
+def _duration(seconds: float) -> str:
+    if 0 < seconds < 60:
+        return "<1m"
+    hours, minutes = divmod(round(seconds / 60), 60)
+    return f"{hours}h {minutes:02d}m" if hours else f"{minutes}m"
+
+
+def _screen_time_lines(t: dict[str, float], markdown: bool) -> list[str]:
+    header = "Estimated screen time (full window, all profiles)"
+    lines = [f"### {header}" if markdown else header]
+    prefix = "- " if markdown else "  "
+    if t["known_sec"]:
+        lines.append(
+            f"{prefix}Screen on {_duration(t['on_sec'])} "
+            f"({_duration(t['on_while_discharging_sec'])} on battery) · "
+            f"Awake with screen off {_duration(t['off_sec'])} "
+            f"({_duration(t['off_while_discharging_sec'])} on battery)"
+        )
+        closed = t["off_lid_closed_while_discharging_sec"]
+        if closed:
+            lines.append(f"{prefix}Of the screen-off time on battery, {_duration(closed)} had the lid closed.")
+        if t["unknown_power_sec"]:
+            lines.append(f"{prefix}Battery status unavailable for {_duration(t['unknown_power_sec'])} of screen readings.")
+    else:
+        lines.append(f"{prefix}Screen-on time unavailable. No consecutive readings with known screen power.")
+    lines.append(
+        f"{prefix}Screen state known for {_duration(t['known_sec'])} · "
+        f"Suspended {_duration(t['suspended_sec'])} · Unknown {_duration(t['unknown_sec'])}"
+    )
+    return lines
+
+
 def format_report(rep: dict[str, Any], markdown: bool = False) -> str:
     days = rep["days"]
     filters = [
@@ -314,6 +346,10 @@ def format_report(rep: dict[str, Any], markdown: bool = False) -> str:
     suffix = f" ({', '.join(filters)})" if filters else ""
     title = f"wattbench {days}-day report{suffix}"
     lines.append(f"## {title}" if markdown else f"{title}\n" + "=" * len(title))
+
+    if "screen_time" in rep:
+        lines.append("")
+        lines.extend(_screen_time_lines(rep["screen_time"], markdown))
 
     awake_kp = rep.get("awake_by_kernel_profile")
     if awake_kp is None:

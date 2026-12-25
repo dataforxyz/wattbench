@@ -863,6 +863,8 @@ def collect_sleep_snapshot(root: Path = Path("/"), battery_name: str | None = No
 def collect_snapshot(root: Path = Path("/"), battery_name: str | None = None) -> dict[str, Any]:
     return {
         "timestamp": time.time(),
+        # Linux CLOCK_MONOTONIC excludes suspend and ignores wall-clock steps.
+        "monotonic_sec": time.monotonic(),
         "system": collect_system_info(root),
         "battery": collect_battery(root, battery_name=battery_name),
         "cpuidle": collect_cpuidle(root),
