@@ -278,8 +278,8 @@ class TestStorageAndDiff(unittest.TestCase):
                 self.assertIn("22.00W", txt)
 
                 md = format_report(rep, markdown=True)
-                self.assertIn("| `7.3.8-26-omarchy` | `power-saver` | 3 | 4.50 W |", md)
-                self.assertIn("| `7.3.8-26-omarchy` | `performance` | 3 | 22.00 W |", md)
+                self.assertIn("| `7.3.8-26-omarchy` | `power-saver` | unknown | unknown | 3 | 4.50 W |", md)
+                self.assertIn("| `7.3.8-26-omarchy` | `performance` | unknown | unknown | 3 | 22.00 W |", md)
 
                 filtered = store.query_report(days=7, power_profile="power-saver")
                 self.assertEqual(len(filtered["awake_by_kernel_profile"]), 1)

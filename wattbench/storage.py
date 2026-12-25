@@ -73,7 +73,9 @@ CREATE TABLE IF NOT EXISTS samples (
     power_profile TEXT,
     max_fan_rpm INTEGER,
     cpu_max_temp_c REAL,
-    extra_json TEXT
+    extra_json TEXT,
+    screen_state TEXT NOT NULL DEFAULT 'unknown',
+    lid_state TEXT NOT NULL DEFAULT 'unknown'
 );
 
 CREATE TABLE IF NOT EXISTS sleep_state (
@@ -118,7 +120,23 @@ class WattbenchStore:
         self.conn = sqlite3.connect(self.db_path)
         self.conn.row_factory = sqlite3.Row
         self.conn.executescript(SCHEMA)
-        self.conn.commit()
+        self._upgrade_samples()
+
+    def _upgrade_samples(self) -> None:
+        """Add display fields to existing logs without guessing past states."""
+        def columns() -> set[str]:
+            return {r["name"] for r in self.conn.execute("PRAGMA table_info(samples)")}
+
+        fields = ("screen_state", "lid_state")
+        if set(fields) <= columns():
+            return
+        # The timer and an interactive report may open the old DB together.
+        with self.conn:
+            self.conn.execute("BEGIN IMMEDIATE")
+            existing = columns()
+            for field in fields:
+                if field not in existing:
+                    self.conn.execute(f"ALTER TABLE samples ADD COLUMN {field} TEXT NOT NULL DEFAULT 'unknown'")
 
     def close(self) -> None:
         self.conn.close()
@@ -210,14 +228,20 @@ class WattbenchStore:
             "aspm_policy": snap.get("pcie", {}).get("aspm_policy"),
             "wifi": snap.get("wifi", []),
             "gpu_devfreq": snap.get("gpu_devfreq", []),
+            "screen_source": disp.get("screen_source"),
+            "monitors": [
+                {"name": m.get("name"), "dpms": m.get("dpms"), "disabled": m.get("disabled")}
+                for m in disp.get("monitors", [])
+            ],
         }
         cur = self.conn.execute(
             """
             INSERT INTO samples (
                 ts, kernel, status, capacity_pct, discharge_w, net_power_w,
                 energy_now_wh, energy_full_wh, brightness_pct, refresh_hz,
-                power_profile, max_fan_rpm, cpu_max_temp_c, extra_json
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                power_profile, max_fan_rpm, cpu_max_temp_c, extra_json,
+                screen_state, lid_state
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 snap.get("timestamp", time.time()),
@@ -234,6 +258,8 @@ class WattbenchStore:
                 therm.get("max_fan_rpm"),
                 therm.get("temps_c", {}).get("cpu_max"),
                 json.dumps(extra),
+                disp.get("screen_state") or "unknown",
+                disp.get("lid_state") or "unknown",
             ),
         )
         self.conn.commit()
@@ -378,11 +404,15 @@ class WattbenchStore:
         days: int = 30,
         power_profile: str | None = None,
         boot_time: float | None = None,
+        *,
+        screen_state: str | None = None,
+        lid_state: str | None = None,
     ) -> dict[str, Any]:
         cutoff = time.time() - (days * 86400.0)
 
         sql = """
-            SELECT kernel, power_profile, discharge_w, energy_full_wh, brightness_pct, refresh_hz
+            SELECT ts, kernel, power_profile, discharge_w, energy_full_wh, brightness_pct, refresh_hz,
+                   screen_state, lid_state
             FROM samples
             WHERE ts >= ? AND status = 'Discharging' AND discharge_w IS NOT NULL AND discharge_w > 0.05
         """
@@ -390,6 +420,12 @@ class WattbenchStore:
         if power_profile:
             sql += " AND power_profile = ?"
             params.append(power_profile)
+        if screen_state:
+            sql += " AND screen_state = ?"
+            params.append(screen_state)
+        if lid_state:
+            sql += " AND lid_state = ?"
+            params.append(lid_state)
         sql += " ORDER BY ts ASC"
 
         sample_rows = self.conn.execute(sql, params).fetchall()
@@ -447,6 +483,8 @@ class WattbenchStore:
         return {
             "days": days,
             "profile_filter": power_profile,
+            "screen_filter": screen_state,
+            "lid_filter": lid_state,
             "awake_by_kernel": by_kernel,
             "awake_by_kernel_profile": awake_by_kernel_profile,
             "sleep_sessions": [dict(r) for r in sleep_rows],

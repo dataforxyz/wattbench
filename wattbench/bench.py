@@ -210,6 +210,8 @@ def run_benchmark(
             "os_pretty": end_snap["system"].get("os_pretty"),
             "os_version": end_snap["system"].get("os_version"),
             "power_profile": end_snap["system"].get("power_profile"),
+            "screen_state": end_snap["display"].get("screen_state", "unknown"),
+            "lid_state": end_snap["display"].get("lid_state", "unknown"),
             "brightness_pct": end_snap["display"].get("backlight_pct"),
             "refresh_hz": end_snap["display"].get("primary_refresh_hz"),
             "wifi_power_save": wifi_ps,
@@ -264,6 +266,8 @@ def diff_runs(run_a: dict[str, Any], run_b: dict[str, Any]) -> dict[str, Any]:
     env_keys = [
         "kernel",
         "power_profile",
+        "screen_state",
+        "lid_state",
         "refresh_hz",
         "brightness_pct",
         "wifi_power_save",

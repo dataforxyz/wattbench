@@ -62,7 +62,9 @@ def analyze_snapshot(
     hz = display.get("primary_refresh_hz")
     monitors = display.get("monitors", [])
     vrr = monitors[0].get("vrr") if monitors else None
-    if hz and hz >= 90 and not vrr:
+    if display.get("screen_state") == "off":
+        add("OK", "display", "All displays are off", "")
+    elif hz and hz >= 90 and not vrr:
         add(
             "WARN",
             "display",

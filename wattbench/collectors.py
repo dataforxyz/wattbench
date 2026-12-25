@@ -344,6 +344,94 @@ def collect_qcom_stats(root: Path = Path("/")) -> dict[str, Any]:
     return {"accessible": True, "stats": files}
 
 
+def _lid_state(root: Path) -> str:
+    for path in (root / "proc/acpi/button/lid").glob("*/state"):
+        match = re.fullmatch(r"state:\s*(open|closed)", _read_text(path) or "")
+        if match:
+            return match[1]
+
+    # On device-tree laptops logind tracks SW_LID. Without a switch it
+    # reports false too, so verify bit 0 of the last bitmap word first.
+    for path in (root / "sys/class/input").glob("input*/capabilities/sw"):
+        words = (_read_text(path) or "").split()
+        if not words or not re.fullmatch(r"[0-9a-fA-F]+", words[-1]):
+            continue
+        if (int(words[-1], 16) & 1) == 0:
+            continue
+        value = _run_cmd([
+            "busctl", "--auto-start=no", "--timeout=1s", "get-property",
+            "org.freedesktop.login1", "/org/freedesktop/login1",
+            "org.freedesktop.login1.Manager", "LidClosed",
+        ])
+        return {"b true": "closed", "b false": "open"}.get(value, "unknown")
+    return "unknown"
+
+
+def _hyprland_monitors() -> list[dict[str, Any]]:
+    raw = _run_cmd(["hyprctl", "monitors", "all", "-j"])
+    if not raw:
+        return []
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        return []
+    if not isinstance(data, list):
+        return []
+
+    monitors = []
+    for m in data:
+        if not isinstance(m, dict) or str(m.get("name")).startswith(("HEADLESS-", "FALLBACK")):
+            continue
+        disabled = m.get("disabled") is True
+        dpms = False if disabled else m.get("dpmsStatus")
+        hz = m.get("refreshRate")
+        monitors.append({
+            "name": m.get("name"),
+            "width": m.get("width"),
+            "height": m.get("height"),
+            "refresh_hz": round(hz, 2) if isinstance(hz, (int, float)) and not disabled else None,
+            "vrr": bool(m.get("vrr", False)),
+            "dpms": dpms if isinstance(dpms, bool) else None,
+            "disabled": disabled,
+            "available_modes": m.get("availableModes", []),
+        })
+    return monitors
+
+
+def _drm_monitors(root: Path) -> list[dict[str, Any]]:
+    monitors = []
+    drm_dir = root / "sys/class/drm"
+    for conn in sorted(drm_dir.glob("card*-*")):
+        status = _read_text(conn / "status")
+        if status != "connected" or "-Writeback-" in conn.name:
+            continue
+        # Disconnected and disabled connectors can still advertise DPMS On.
+        enabled = _read_text(conn / "enabled")
+        dpms = _read_text(conn / "dpms")
+        power = None
+        if enabled == "disabled" or dpms in {"Off", "Standby", "Suspend"}:
+            power = False
+        elif enabled == "enabled" and dpms == "On":
+            power = True
+        modes = (_read_text(conn / "modes") or "").splitlines()
+        monitors.append({
+            "name": conn.name,
+            "status": status,
+            "mode": modes[0] if modes else None,
+            "dpms": power,
+            "disabled": enabled == "disabled",
+        })
+    return monitors
+
+
+def _screen_state(monitors: list[dict[str, Any]]) -> str:
+    if any(m["dpms"] is True for m in monitors):
+        return "on"
+    if monitors and all(m["dpms"] is False for m in monitors):
+        return "off"
+    return "unknown"
+
+
 def collect_display(root: Path = Path("/")) -> dict[str, Any]:
     bl_dir = root / "sys/class/backlight"
     backlight_pct: float | None = None
@@ -361,40 +449,14 @@ def collect_display(root: Path = Path("/")) -> dict[str, Any]:
                 backlight_pct = round((cur / mx) * 100.0, 1)
                 break
 
-    monitors: list[dict[str, Any]] = []
-    hypr_out = _run_cmd(["hyprctl", "monitors", "-j"])
-    if hypr_out:
-        try:
-            data = json.loads(hypr_out)
-            for m in data:
-                monitors.append(
-                    {
-                        "name": m.get("name"),
-                        "width": m.get("width"),
-                        "height": m.get("height"),
-                        "refresh_hz": round(float(m.get("refreshRate", 0.0)), 2),
-                        "vrr": bool(m.get("vrr", False)),
-                        "dpms": bool(m.get("dpmsStatus", True)),
-                        "available_modes": m.get("availableModes", []),
-                    }
-                )
-        except (ValueError, TypeError):
-            pass
-
+    monitors = _hyprland_monitors()
+    source = "hyprland"
     if not monitors:
-        drm_dir = root / "sys/class/drm"
-        if drm_dir.exists():
-            for conn in sorted(drm_dir.glob("card*-eDP-*")):
-                status = _read_text(conn / "status")
-                modes_txt = _read_text(conn / "modes") or ""
-                first_mode = modes_txt.splitlines()[0] if modes_txt else None
-                monitors.append(
-                    {
-                        "name": conn.name,
-                        "status": status,
-                        "mode": first_mode,
-                    }
-                )
+        monitors = _drm_monitors(root)
+        source = "drm" if monitors else None
+
+    # Prefer a powered output for the refresh-rate reference when docked.
+    monitors.sort(key=lambda m: (m["disabled"], m["dpms"] is not True))
 
     # Try DRM PSR status (root-only debugfs)
     psr_status = None
@@ -418,6 +480,9 @@ def collect_display(root: Path = Path("/")) -> dict[str, Any]:
         "backlight_raw": backlight_raw,
         "backlight_max": backlight_max,
         "primary_refresh_hz": primary_hz,
+        "screen_state": _screen_state(monitors),
+        "screen_source": source,
+        "lid_state": _lid_state(root),
         "monitors": monitors,
         "psr_status": psr_status,
     }

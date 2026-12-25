@@ -86,7 +86,7 @@ wattbench/
 - **`wattbench bench <label>`** — Controlled timed battery benchmarks (`idle`, `video`, `browsing`, `work`, `custom`) storing median/mean/p10/p90 watts, implied full-charge hours, CPU idle residency %, GPU runtime-suspend %, top CPU processes, top IRQs, and full environment fingerprint in SQLite.
 - **`wattbench diff <a> <b>`** — Clean A/B comparison between any two runs with `--markdown` output ready to paste into GitHub issues/PRs.
 - **`wattbench sample` + `wattbench sleep-hook`** — Lightweight systemd timer (passive awake tracking per kernel) and `systemd-sleep` hook (overnight suspend drain in `W` and `%/hr`, Qualcomm `AOSD`/`CXSD`/`DDR` deltas, and spontaneous wake-loop detection).
-- **`wattbench report`** — 30-day progression grouped by kernel version, suspend drain history, and benchmark log.
+- **`wattbench report`** — Awake battery draw by kernel, power profile, screen power and lid position, plus separate suspend history and benchmarks.
 
 ## Quickstart
 
@@ -135,7 +135,31 @@ python3 -m wattbench doctor
 5. **Track trends across kernel updates & overnight suspend:**
    ```bash
    wattbench report --days 30
+   wattbench report --days 7 --profile power-saver --screen on --lid open
+   wattbench report --days 7 --screen off --lid closed
    ```
+
+### Screen power and lid position
+
+Each passive sample records `screen_state` (`on`, `off`, `unknown`) and
+`lid_state` (`open`, `closed`, `unknown`) independently. A closed laptop can
+still drive an external monitor. A screen can be off while the brightness
+setting remains at 60%. A powered screen can also be locked or idle.
+
+Wattbench reads Hyprland's display power management (DPMS) state and falls
+back to connected DRM outputs if Hyprland is unavailable. Any powered
+display counts as on. Off requires every reported physical output to be
+off or disabled. The logger keeps the source and individual output states
+in `samples.extra_json`. Lid position comes from ACPI or a lid switch
+tracked by systemd-logind. Unavailable readings and older samples appear
+as `unknown`.
+
+The `--screen`, `--lid` and `--profile` filters apply only to awake battery
+samples. The terminal and Markdown reports split these samples by state.
+JSON keeps the existing kernel and profile groups and includes the state
+and timestamp on each row. A sample describes one instant, so a gap in
+the log cannot establish screen-off time. The sleep hook tracks suspend
+separately without querying displays.
 
 ## Optional: Overnight Suspend Drain & Qualcomm `qcom_stats` Hook
 

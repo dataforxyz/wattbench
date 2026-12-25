@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime as dt
 import statistics
+from collections.abc import Iterator
 from typing import Any
 
 
@@ -30,6 +31,10 @@ def _fmt_signed(val: float | None, suffix: str = "", prec: int = 2) -> str:
     return f"{sign}{val:.{prec}f}{suffix}"
 
 
+def _display_power(display: dict[str, Any]) -> str:
+    return f"screen={display.get('screen_state', 'unknown')} lid={display.get('lid_state', 'unknown')}"
+
+
 def format_doctor(result: dict[str, Any], markdown: bool = False) -> str:
     snap = result["snapshot"]
     sys_info = snap["system"]
@@ -46,7 +51,7 @@ def format_doctor(result: dict[str, Any], markdown: bool = False) -> str:
         lines.append(f"| OS | {sys_info.get('os_pretty')} ({sys_info.get('os_version') or '-'}) |")
         lines.append(f"| Battery | {_fmt(bat.get('capacity_pct'), '%', 0)} ({bat.get('status')}) — {_fmt(bat.get('discharge_w'), ' W')} |")
         lines.append(f"| Full Capacity | {_fmt(bat.get('energy_full_wh'), ' Wh')} (est. {_fmt(bat.get('est_hours_full'), ' h', 1)} at current draw) |")
-        lines.append(f"| Display | {_fmt(disp.get('primary_refresh_hz'), ' Hz', 0)} @ {_fmt(disp.get('backlight_pct'), '%', 0)} backlight |")
+        lines.append(f"| Display | {_display_power(disp)}, {_fmt(disp.get('primary_refresh_hz'), ' Hz', 0)} @ {_fmt(disp.get('backlight_pct'), '%', 0)} backlight |")
         lines.append(f"| Power Profile | `{sys_info.get('power_profile') or '-'}` |")
         lines.append(f"| PCIe ASPM | `{snap['pcie'].get('aspm_policy') or '-'}` |")
         lines.append(f"| IRQ rate | {_fmt(result.get('irq_delta', {}).get('total_per_sec'), ' /s', 1)} |")
@@ -71,7 +76,7 @@ def format_doctor(result: dict[str, Any], markdown: bool = False) -> str:
                 f"Est full: {_fmt(bat.get('est_hours_full'), ' h', 1)}"
             )
         lines.append(
-            f"Display:  {_fmt(disp.get('primary_refresh_hz'), ' Hz', 0)} | "
+            f"Display:  {_display_power(disp)} | {_fmt(disp.get('primary_refresh_hz'), ' Hz', 0)} | "
             f"Backlight: {_fmt(disp.get('backlight_pct'), '%', 0)} | "
             f"Profile: {sys_info.get('power_profile') or '-'} | "
             f"Fan: {snap['thermals'].get('max_fan_rpm', 0)} RPM"
@@ -155,7 +160,7 @@ def format_run(run: dict[str, Any], markdown: bool = False) -> str:
         lines.append(f"| Duration | {_fmt(s.get('duration_sec'), ' s', 1)} ({s.get('samples_count')} samples) |")
         lines.append(f"| Median / Mean Power | **{_fmt(s.get('median_w'), ' W')}** / {_fmt(s.get('mean_w'), ' W')} (p10={_fmt(s.get('p10_w'), 'W')}, p90={_fmt(s.get('p90_w'), 'W')}) |")
         lines.append(f"| Est. Full Battery Life | **{_fmt(s.get('est_hours_full'), ' h', 1)}** (on {_fmt(s.get('energy_full_wh'), ' Wh')}) |")
-        lines.append(f"| Display | {_fmt(e.get('refresh_hz'), ' Hz', 0)} @ {_fmt(e.get('brightness_pct'), '%', 0)} |")
+        lines.append(f"| Display at end | {_display_power(e)}, {_fmt(e.get('refresh_hz'), ' Hz', 0)} @ {_fmt(e.get('brightness_pct'), '%', 0)} |")
         lines.append(f"| Profile / Wi-Fi PS / ASPM | `{e.get('power_profile')}` / `{_fmt(e.get('wifi_power_save'))}` / `{e.get('aspm_policy')}` |")
         lines.append(f"| GPU Runtime Suspended | {_fmt(s.get('gpu_suspended_pct'), '%', 1)} |")
         lines.append(f"| Interrupts | {_fmt(s.get('irq_per_sec'), ' /s', 1)} |")
@@ -169,7 +174,7 @@ def format_run(run: dict[str, Any], markdown: bool = False) -> str:
             f"est full: {_fmt(s.get('est_hours_full'), ' h', 1)}"
         )
         lines.append(
-            f"Config:   {_fmt(e.get('refresh_hz'), ' Hz', 0)} @ {_fmt(e.get('brightness_pct'), '%', 0)} | "
+            f"Config:   {_display_power(e)} at end | {_fmt(e.get('refresh_hz'), ' Hz', 0)} @ {_fmt(e.get('brightness_pct'), '%', 0)} | "
             f"profile={e.get('power_profile')} | wifi_ps={_fmt(e.get('wifi_power_save'))} | "
             f"aspm={e.get('aspm_policy')} | pci_on={e.get('pcie_forced_on_count')}"
         )
@@ -288,11 +293,25 @@ def format_diff(diff: dict[str, Any], markdown: bool = False) -> str:
     return "\n".join(lines)
 
 
+def _display_groups(groups: list[dict[str, Any]]) -> Iterator[tuple[str, str, str, str, list[dict[str, Any]]]]:
+    """Split each kernel/profile without changing the existing JSON group keys."""
+    for group in groups:
+        states: dict[tuple[str, str], list[dict[str, Any]]] = {}
+        for row in group["samples"]:
+            key = (row.get("screen_state") or "unknown", row.get("lid_state") or "unknown")
+            states.setdefault(key, []).append(row)
+        for (screen, lid), rows in sorted(states.items()):
+            yield group["kernel"], group["power_profile"], screen, lid, rows
+
+
 def format_report(rep: dict[str, Any], markdown: bool = False) -> str:
     days = rep["days"]
-    profile_filter = rep.get("profile_filter")
+    filters = [
+        f"{name}={rep[name + '_filter']}"
+        for name in ("profile", "screen", "lid") if rep.get(name + "_filter")
+    ]
     lines: list[str] = []
-    suffix = f" (profile={profile_filter})" if profile_filter else ""
+    suffix = f" ({', '.join(filters)})" if filters else ""
     title = f"wattbench {days}-day report{suffix}"
     lines.append(f"## {title}" if markdown else f"{title}\n" + "=" * len(title))
 
@@ -304,18 +323,18 @@ def format_report(rep: dict[str, Any], markdown: bool = False) -> str:
         ]
 
     lines.append("")
-    header = "Awake Power by Kernel & Profile (passive samples)"
+    header = "Awake Power by Kernel, Profile, Screen and Lid (passive samples)"
     lines.append(f"### {header}" if markdown else f"{header}:")
     if not awake_kp:
-        lines.append("  No passive battery samples yet. Enable `wattbench-logger.timer` or run `wattbench sample`.")
+        if filters:
+            lines.append("  No passive battery samples match these filters.")
+        else:
+            lines.append("  No passive battery samples yet. Enable `wattbench-logger.timer` or run `wattbench sample`.")
     else:
         if markdown:
-            lines.append("| Kernel | Profile | Samples | Median W | Mean W | p90 W | Est. Full Hours |")
-            lines.append("|---|---|---:|---:|---:|---:|---:|")
-        for group in awake_kp:
-            kernel = group["kernel"]
-            profile = group["power_profile"]
-            rows = group["samples"]
+            lines.append("| Kernel | Profile | Screen | Lid | Samples | Median W | Mean W | p90 W | Est. Full Hours |")
+            lines.append("|---|---|---|---|---:|---:|---:|---:|---:|")
+        for kernel, profile, screen, lid, rows in _display_groups(awake_kp):
             ws = sorted(r["discharge_w"] for r in rows)
             med = statistics.median(ws)
             avg = statistics.fmean(ws)
@@ -324,11 +343,12 @@ def format_report(rep: dict[str, Any], markdown: bool = False) -> str:
             est_h = (statistics.median(full_whs) / med) if full_whs and med > 0.05 else None
             if markdown:
                 lines.append(
-                    f"| `{kernel}` | `{profile}` | {len(ws)} | {med:.2f} W | {avg:.2f} W | {p90:.2f} W | {_fmt(est_h, ' h', 1)} |"
+                    f"| `{kernel}` | `{profile}` | {screen} | {lid} | {len(ws)} | {med:.2f} W | {avg:.2f} W | {p90:.2f} W | {_fmt(est_h, ' h', 1)} |"
                 )
             else:
                 lines.append(
-                    f"  {kernel:<24s} {profile:<12s} n={len(ws):<5d} med={med:5.2f}W  mean={avg:5.2f}W  p90={p90:5.2f}W  est={_fmt(est_h, 'h', 1)}"
+                    f"  {kernel:<24s} {profile:<12s} screen={screen:<7s} lid={lid:<7s} "
+                    f"n={len(ws):<5d} med={med:5.2f}W  mean={avg:5.2f}W  p90={p90:5.2f}W  est={_fmt(est_h, 'h', 1)}"
                 )
 
     sleeps = rep["sleep_sessions"]
