@@ -134,6 +134,41 @@ class Workload:
         }
 
 
+class WriterWatch:
+    """Longest repeated high CPU and high write intervals for each short name."""
+
+    def __init__(self) -> None:
+        self.seconds = 0.0
+        self.active: dict[str, dict] = {}
+        self.longest: dict[str, dict] = {}
+        self.last_id: int | None = None
+
+    def add(self, left: Row, right: Row, writers: dict) -> None:
+        seconds = right["ts"] - left["ts"]
+        self.seconds += seconds
+        previous = self.active if self.last_id == left["id"] else {}
+        self.active = {}
+        self.last_id = right["id"]
+        for name, values in writers.items():
+            if not isinstance(values, dict) or not _positive(values.get("writes_Bps")):
+                continue
+            old = previous.get(name, {})
+            span = {
+                "name": name, "start_ts": old.get("start_ts", left["ts"]), "end_ts": right["ts"],
+                "seconds": old.get("seconds", 0) + seconds,
+                "bytes": old.get("bytes", 0) + values["writes_Bps"] * seconds,
+            }
+            self.active[name] = span
+            if old and span["seconds"] >= 90 and span["seconds"] > self.longest.get(name, {}).get("seconds", 0):
+                self.longest[name] = span
+
+    def summary(self) -> dict:
+        return {
+            "seconds": self.seconds,
+            "sustained": sorted(self.longest.values(), key=lambda s: -s["seconds"])[:5],
+        }
+
+
 class GaugeCheck:
     """Compare the longest uninterrupted lit interval against the fuel gauge."""
 
@@ -181,6 +216,7 @@ class PowerBudget:
         self.groups: dict[tuple, Energy] = defaultdict(Energy)
         self.workloads = {"on": Workload(), "off": Workload()}
         self.gauge = GaugeCheck()
+        self.writers = WriterWatch()
         self.series: list[dict] | None = [] if timeline else None
         self.best: dict | None = None
         self._window: deque = deque()
@@ -209,6 +245,16 @@ class PowerBudget:
             self.best = {"start_ts": start, "end_ts": hi, "mean_w": watts, **_conditions(key)}
 
     def observe(self, left: Row, right: Row, lo: float, hi: float) -> None:
+        a, b = left["ts"], right["ts"]
+        seconds = hi - lo
+        after = _activity(right)
+        data = after.get("interval")
+        aligned = (isinstance(data, dict) and data.get("from_ts") == a and lo == a and hi == b
+                   and _positive(data.get("seconds")) and abs(data["seconds"] - seconds) <= 1.01)
+        # Include AC and unknown display states in the independent process check.
+        if aligned and isinstance(data.get("busy_writers"), dict):
+            self.writers.add(left, right, data["busy_writers"])
+
         # Transitions count toward estimated screen time, but a pair spanning
         # a plug or a display switch cannot price either state reliably.
         screen = right["screen_state"]
@@ -216,13 +262,12 @@ class PowerBudget:
                 or any(r["status"] != "Discharging" or not _positive(r["discharge_w"])
                        for r in (left, right))):
             return
-        a, b = left["ts"], right["ts"]
         w0, w1 = left["discharge_w"], right["discharge_w"]
         first = w0 + (w1 - w0) * (lo - a) / (b - a)
         last = w0 + (w1 - w0) * (hi - a) / (b - a)
-        seconds, watts = hi - lo, (first + last) / 2
+        watts = (first + last) / 2
         self.energy[screen].add(seconds, watts)
-        before, after = _activity(left), _activity(right)
+        before = _activity(left)
         if _same_flag(before, after, "locked"):
             self.energy["locked_" + screen].add(seconds, watts)
         elif before.get("locked") is False and after.get("locked") is False:
@@ -244,9 +289,6 @@ class PowerBudget:
         if _same_flag(before.get("blocked") or {}, after.get("blocked") or {}, "sleep"):
             self.energy["sleep_blocked_" + screen].add(seconds, watts)
 
-        data = after.get("interval")
-        aligned = (isinstance(data, dict) and data.get("from_ts") == a and lo == a and hi == b
-                   and _positive(data.get("seconds")) and abs(data["seconds"] - seconds) <= 1.01)
         if aligned:
             self.workloads[screen].add(hi, seconds, watts, data)
         if self.series is not None:
@@ -274,6 +316,7 @@ class PowerBudget:
             ],
             "lowest_15min": self.best,
             "screen_on_gauge_check": self.gauge.best,
+            "writer_watch": self.writers.summary(),
             "workload": {state: value.summary(self.full_wh) for state, value in self.workloads.items()},
         }
         if self.full_wh and self.limit:

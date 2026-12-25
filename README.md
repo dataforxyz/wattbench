@@ -186,6 +186,15 @@ These lists are partial. Processes must survive both samples, and I/O
 counters require read access. Linux can also charge a child's writes to
 its parent when it exits. Use the disk counters for device throughput.
 
+The report also checks for heavy writers on all power sources. The same
+process must use at least 25% of a core and write at least 10 MB/s in one
+sample interval to qualify. Up to five matching short names are recorded.
+Two or more consecutive intervals totaling at least 90 seconds under the
+same name appear under `work_budget.writer_watch.sustained`. A match can
+be a normal build or backup. Check for repeated errors before intervening.
+The coverage counts intervals with readable process I/O. Missing data and
+brief jobs can hide activity.
+
 On cgroup v2, the top five user service and app groups include CPU time
 from short-lived children in surviving groups. Process and group CPU times
 overlap. Never add them. App scopes use their launcher name, which can

@@ -199,6 +199,25 @@ class BudgetTests(unittest.TestCase):
         self.assertEqual(r["work_budget"]["screen_on"]["mean_w"], 5)
         self.assertIn("Battery intervals", format_report(r, markdown=True))
 
+    def test_sustained_check_includes_ac_and_breaks_on_missing_data(self):
+        self.sample(420, status="Charging", screen="unknown")
+        match = {"app": {"cpu_pct": 90, "writes_Bps": 12_000_000}}
+        for ago, writers in ((360, match), (300, {}), (240, match), (180, None),
+                             (120, match), (60, match), (0, {})):
+            activity = {"interval": {"from_ts": self.now - ago - 60, "seconds": 60,
+                                     "busy_writers": writers}}
+            self.sample(ago, status="Charging", screen="unknown", activity=activity)
+        b = self.budget()
+        self.assertEqual(b["screen_on"]["seconds"], 0)
+        self.assertEqual(b["writer_watch"]["seconds"], 360)
+        self.assertEqual(b["writer_watch"]["sustained"], [{
+            "name": "app", "start_ts": self.now - 180, "end_ts": self.now - 60,
+            "seconds": 120, "bytes": 1_440_000_000,
+        }])
+        self.assertIn("1440 MB", format_report(self.report()))
+        self.assertEqual(self.budget(boot=self.now - 90)["writer_watch"]["sustained"], [])
+        self.assertEqual(self.budget(minutes=2)["writer_watch"]["sustained"], [])
+
     def test_cli_and_formatting(self):
         self.sample(90)
         self.sample(30)

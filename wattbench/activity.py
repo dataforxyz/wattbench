@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from .collectors import (
-    _read_int, _read_text, _run_cmd, collect_cpuidle, read_proc_cpu_ticks, read_proc_write_bytes,
+    _read_int, _read_text, _run_cmd, busy_writer, collect_cpuidle, read_proc_cpu_ticks, read_proc_write_bytes,
 )
 from .screen_time import MAX_GAP_SEC
 
@@ -122,6 +122,9 @@ def _rates(old: dict, new: dict, seconds: float) -> dict:
 def _leaders(old: dict, current: dict, names: dict, seconds: float) -> dict:
     cpu: Counter[str] = Counter()
     writes: Counter[str] = Counter()
+    busy: dict[str, dict] = {}
+    visible = False
+    hz = os.sysconf("SC_CLK_TCK")
     for key, (start, ticks, written) in current.items():
         prev = old.get(key)
         if not prev or start != prev[0] or ticks < prev[1]:
@@ -130,13 +133,23 @@ def _leaders(old: dict, current: dict, names: dict, seconds: float) -> dict:
         # Keep only the short leading process name.
         name = re.split(r"[^a-zA-Z0-9_+.:-]", names[key], maxsplit=1)[0][:32] or "unknown"
         cpu[name] += ticks - prev[1]
-        if written is not None and prev[2] is not None and written > prev[2]:
+        if written is not None and prev[2] is not None and written >= prev[2]:
+            visible = True
+            if written == prev[2]:
+                continue
             writes[name] += written - prev[2]
-    hz = os.sysconf("SC_CLK_TCK")
-    return {
+            # Both conditions must hold for one process before grouping by name.
+            pct = 100 * (ticks - prev[1]) / (hz * seconds)
+            rate = (written - prev[2]) / seconds
+            if busy_writer(pct, rate) and rate > busy.get(name, {}).get("writes_Bps", 0):
+                busy[name] = {"cpu_pct": round(pct, 2), "writes_Bps": round(rate)}
+    leaders = {
         "cpu_pct": {k: round(100 * v / (hz * seconds), 2) for k, v in cpu.most_common(5) if v},
         "writes_Bps": {k: round(v / seconds) for k, v in writes.most_common(4)},
     }
+    if visible:
+        leaders["busy_writers"] = dict(sorted(busy.items(), key=lambda r: -r[1]["writes_Bps"])[:5])
+    return leaders
 
 
 def _unit_counts(root: Path) -> tuple[dict[str, int], dict[str, str]]:

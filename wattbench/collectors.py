@@ -744,6 +744,11 @@ def read_proc_cpu_ticks(root: Path = Path("/")) -> tuple[float, dict[int, tuple[
     return uptime_sec, procs
 
 
+def busy_writer(cpu_pct: float, bytes_per_sec: float) -> bool:
+    """A diagnostic signal shared by doctor and the passive process sampler."""
+    return cpu_pct >= 25 and bytes_per_sec >= 10_000_000
+
+
 def read_proc_write_bytes(pids: Iterable[int], root: Path = Path("/")) -> dict[int, int]:
     """Read kernel-accounted storage writes where procfs permissions allow."""
     counts: dict[int, int] = {}

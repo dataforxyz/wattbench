@@ -6,11 +6,17 @@ from pathlib import Path
 from unittest.mock import patch
 
 from wattbench.collectors import read_proc_write_bytes
-from wattbench.doctor import run_doctor
+from wattbench.doctor import analyze_snapshot, run_doctor
 from wattbench.formatting import format_doctor
 
 
 class ProcessActivityTests(unittest.TestCase):
+    def test_doctor_uses_measured_capacity_and_charge_threshold(self):
+        self.assertEqual(analyze_snapshot({})["watt_budget"], [])
+        result = analyze_snapshot({"battery": {"energy_full_wh": 53.53, "charge_limit_pct": 80}})
+        self.assertEqual(result["watt_budget"][-1]["max_avg_watts"], 2.68)
+        self.assertIn("2.14 W", next(f["summary"] for f in result["findings"] if f["area"] == "charge-limit"))
+
     def test_only_storage_counter_is_used(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

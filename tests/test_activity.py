@@ -47,7 +47,19 @@ class ActivityTests(unittest.TestCase):
         new = {"1": [101, 500, 9999], "2": [20, 140, 101], "3": [80, 100, 500], "4": [90, 100, 4]}
         labels = {"1": "reused", "2": "app /private/file", "3": "app", "4": "reset"}
         with patch("wattbench.activity.os.sysconf", return_value=100):
-            self.assertEqual(_leaders(old, new, labels, 2), {"cpu_pct": {"app": 100}, "writes_Bps": {"app": 50}})
+            self.assertEqual(_leaders(old, new, labels, 2), {
+                "cpu_pct": {"app": 100}, "writes_Bps": {"app": 50}, "busy_writers": {},
+            })
+
+    def test_busy_writers_require_both_rates_on_same_visible_process(self):
+        before = {str(i): [10, 0, 0] for i in range(5)}
+        after = {"0": [10, 50, 20_000_000], "1": [10, 500, 0], "2": [10, 0, 50_000_000],
+                 "3": [11, 500, 80_000_000], "4": [10, 500, None]}
+        names = {"0": "repeat", "1": "app", "2": "app", "3": "reused", "4": "hidden"}
+        with patch("wattbench.activity.os.sysconf", return_value=100):
+            w = _leaders(before, after, names, 2)
+            self.assertEqual(w["busy_writers"], {"repeat": {"cpu_pct": 25, "writes_Bps": 10_000_000}})
+            self.assertNotIn("busy_writers", _leaders({}, after, names, 2))
 
     def test_physical_disk_not_virtual_and_wifi_counters_separate(self):
         self.write("proc/stat", "cpu  10 3 2 100 5 2 3 0 5 1\nintr 100 20 30\nprocesses 42\n")

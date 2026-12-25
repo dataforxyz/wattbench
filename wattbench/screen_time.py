@@ -59,11 +59,12 @@ def estimate_screen_time(
             session += 1
         if session < len(sleep) and sleep[session][0] < b:
             continue
+        # Process counters can still be valid without a working display sensor.
+        if observe:
+            observe(left, right, max(a, start), min(b, end))
         if any(r["screen_state"] not in ("on", "off") for r in (left, right)):
             continue
 
-        if observe:
-            observe(left, right, max(a, start), min(b, end))
         middle = (a + b) / 2
         for row, lo, hi in ((left, a, middle), (right, middle, b)):
             seconds = max(0.0, min(hi, end) - max(lo, start))

@@ -84,7 +84,7 @@ def format_doctor(result: dict[str, Any], markdown: bool = False) -> str:
         lines.append("")
         lines.append("Watt Budget (for your actual full capacity):")
         budget_parts = [f"{b['target_hours']}h <= {b['max_avg_watts']:.2f}W" for b in result["watt_budget"]]
-        lines.append("  " + " | ".join(budget_parts))
+        lines.append("  " + (" | ".join(budget_parts) if budget_parts else "Full capacity unavailable."))
         lines.append("")
         lines.append("Findings:")
         for f in result["findings"]:
@@ -446,6 +446,17 @@ def _budget_lines(budget: dict, markdown: bool) -> list[str]:
         if data["write_leaders"]:
             top = ", ".join(f"{r['name']} {r['bytes'] / 1e6:.1f} MB" for r in data["write_leaders"][:4])
             lines.append(f"{prefix}Observed writes · {top}")
+    watch = budget.get("writer_watch")
+    if watch and watch["seconds"]:
+        lines.extend(["", "### Sustained CPU and writes" if markdown else "Sustained CPU and writes"])
+        lines.append(f"{prefix}Visible processes checked over {_duration(watch['seconds'])} · all power sources")
+        if not watch["sustained"]:
+            lines.append(f"{prefix}No sustained high writers observed.")
+        for row in watch["sustained"]:
+            lines.append(
+                f"{prefix}{row['name']} · {_duration(row['seconds'])} from {_fmt_ts(row['start_ts'])} · "
+                f"{row['bytes'] / 1e6:.0f} MB · check for expected builds, sync or retries"
+            )
     if "timeline" in budget:
         lines.extend(["", "### Battery intervals" if markdown else "Battery intervals"])
         if markdown:

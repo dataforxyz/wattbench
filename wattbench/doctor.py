@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from .collectors import (
+    busy_writer,
     collect_snapshot,
     compute_interrupt_deltas,
     compute_lifetime_heavy_processes,
@@ -208,7 +209,7 @@ def analyze_snapshot(
 
     # A short sample alone cannot distinguish a retry loop from a busy backup.
     for p in live_writers or []:
-        if p["write_bytes_per_sec"] >= 10_000_000 and p["cpu_pct"] >= 25.0:
+        if busy_writer(p["cpu_pct"], p["write_bytes_per_sec"]):
             add(
                 "INFO",
                 "process-io",
@@ -218,11 +219,17 @@ def analyze_snapshot(
             )
 
     # 11. Watt budget table based on actual full battery capacity
-    full_wh = bat.get("energy_full_wh") or 55.0
+    full_wh = bat.get("energy_full_wh")
+    limit = bat.get("charge_limit_pct")
     budget = [
         {"target_hours": h, "max_avg_watts": round(full_wh / h, 2)}
-        for h in (8, 10, 12, 15, 20)
+        for h in (8, 10, 12, 15, 20) if full_wh and full_wh > 0
     ]
+    if budget and limit and 0 < limit < 100:
+        available = full_wh * limit / 100
+        add("INFO", "charge-limit",
+            f"{limit}% charge limit gives {available:.2f} Wh and a 20-hour budget of {available / 20:.2f} W before reserve.",
+            "")
 
     severity_order = {"WARN": 0, "INFO": 1, "OK": 2}
     findings.sort(key=lambda f: severity_order.get(f["severity"], 9))
