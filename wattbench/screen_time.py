@@ -1,6 +1,6 @@
 """Estimate screen time from consecutive passive logger readings."""
 
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from itertools import pairwise
 from sqlite3 import Row
 
@@ -15,6 +15,8 @@ def estimate_screen_time(
     sessions: Iterable[Row],
     boot_time: float | None,
     pending_sleep: float | None,
+    *,
+    observe: Callable[[Row, Row, float, float], None] | None = None,
 ) -> dict[str, float]:
     """Estimate the full window independently of filters on power readings.
 
@@ -42,7 +44,7 @@ def estimate_screen_time(
     session = 0
     for left, right in pairwise(samples):
         a, b = left["ts"], right["ts"]
-        if b <= start or not 0 < b - a <= MAX_GAP_SEC:
+        if b <= start or a >= end or not 0 < b - a <= MAX_GAP_SEC:
             continue
         # Clock corrections can interleave rows from separate boots.
         if right["id"] != left["id"] + 1 or left["kernel"] != right["kernel"]:
@@ -60,6 +62,8 @@ def estimate_screen_time(
         if any(r["screen_state"] not in ("on", "off") for r in (left, right)):
             continue
 
+        if observe:
+            observe(left, right, max(a, start), min(b, end))
         middle = (a + b) / 2
         for row, lo, hi in ((left, a, middle), (right, middle, b)):
             seconds = max(0.0, min(hi, end) - max(lo, start))

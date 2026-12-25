@@ -71,7 +71,10 @@ def _build_parser() -> argparse.ArgumentParser:
 
     # report
     p_rep = sub.add_parser("report", help="Summarize screen time, awake power, suspend drain and benchmarks")
-    p_rep.add_argument("--days", type=int, default=30, help="Rolling lookback window in days (default: 30)")
+    window = p_rep.add_mutually_exclusive_group()
+    window.add_argument("--days", type=int, default=30, help="Rolling lookback window in days (default: 30)")
+    window.add_argument("--minutes", type=int, help="Rolling lookback window in minutes for a work session")
+    p_rep.add_argument("--timeline", action="store_true", help="Include the battery intervals with known display state and system power")
     p_rep.add_argument("--profile", type=str, default=None, help="Filter awake power samples by power profile (e.g. power-saver, balanced, performance)")
     p_rep.add_argument("--screen", choices=["on", "off", "unknown"], help="Filter awake samples by display power")
     p_rep.add_argument("--lid", choices=["open", "closed", "unknown"], help="Filter awake samples by lid position")
@@ -188,9 +191,12 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "report":
         if args.days < 1:
             parser.error("--days must be positive")
+        if args.minutes is not None and args.minutes < 1:
+            parser.error("--minutes must be positive")
         with WattbenchStore(args.db) as store:
             rep = store.query_report(
                 days=args.days, power_profile=args.profile, screen_state=args.screen, lid_state=args.lid,
+                minutes=args.minutes, timeline=args.timeline,
             )
         if args.json:
             print(json.dumps(rep, indent=2))

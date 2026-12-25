@@ -347,6 +347,125 @@ def _screen_time_lines(t: dict[str, float], markdown: bool) -> list[str]:
     return lines
 
 
+def _timeline_rate(data: dict, key: str) -> str:
+    value = data.get(key)
+    return f"{value / 1e6:.2f}" if isinstance(value, (int, float)) else "-"
+
+
+def _timeline_top(data: dict, key: str) -> str:
+    values = data.get(key)
+    return next(iter(values), "-") if isinstance(values, dict) else "-"
+
+
+def _budget_lines(budget: dict, markdown: bool) -> list[str]:
+    prefix = "- " if markdown else "  "
+    title = "20-hour battery budget (whole window, discharging)"
+    lines = [f"### {title}" if markdown else title]
+    full = budget["full_wh"]
+    if full:
+        lines.append(f"{prefix}{full:.2f} Wh full · target {budget['target_w']:.2f} W")
+    else:
+        lines.append(f"{prefix}Full battery capacity unavailable.")
+    limit = budget.get("charge_limit")
+    if limit and limit["pct"] < 100:
+        lines.append(
+            f"{prefix}{limit['pct']:.0f}% charge limit · {limit['wh']:.2f} Wh · "
+            f"target {limit['target_w']:.2f} W before reserve"
+        )
+    on = budget["screen_on"]
+    if on["seconds"]:
+        projection = ""
+        if full:
+            projection = f" · {on['projected_hours']:.1f}h from full · {on['gap_w']:+.2f} W vs full target"
+            if limit and limit["pct"] < 100:
+                projection += f" · {limit['projected_hours']:.1f}h from {limit['pct']:.0f}%"
+        lines.append(
+            f"{prefix}Screen on {_duration(on['seconds'])} · {on['wh']:.2f} Wh · "
+            f"{on['mean_w']:.2f} W time-weighted{projection}"
+        )
+        lines.append(f"{prefix}Screen-on time can include idle use. Plug and display transitions are excluded.")
+        if not budget.get("screen_on_gauge_check"):
+            lines.append(f"{prefix}Short bursts can skew minute samples. No long gauge comparison yet.")
+    else:
+        lines.append(f"{prefix}No continuous screen-on draw readings yet.")
+    if check := budget.get("screen_on_gauge_check"):
+        lines.append(
+            f"{prefix}Continuous screen-on check · {_duration(check['seconds'])} · "
+            f"gauge {check['gauge_wh']:.2f} Wh ({check['gauge_w']:.2f} W) · "
+            f"samples {check['sampled_wh']:.2f} Wh ({check['sampled_w']:.2f} W)"
+        )
+    best = budget["lowest_15min"]
+    if best:
+        lines.append(
+            f"{prefix}Lowest continuous 15m · {best['mean_w']:.2f} W from {_fmt_ts(best['start_ts'])} · "
+            f"{best['power_profile'] or '-'} · {_fmt(best['brightness_pct'], '%', 0)} · "
+            f"{_fmt(best['refresh_hz'], ' Hz', 0)}"
+        )
+    off = budget["screen_off"]
+    if off["seconds"]:
+        closed = budget["subsets"].get("closed_off")
+        detail = f" · {closed['wh']:.2f} Wh with lid closed" if closed else ""
+        lines.append(f"{prefix}Awake with screen off {_duration(off['seconds'])} · {off['wh']:.2f} Wh{detail}")
+    for key, label in (
+        ("unlocked_on", "Screen on and unlocked"), ("locked_on", "Screen on and locked"),
+        ("closed_on", "Screen on with lid closed"), ("locked_off", "Locked with screen off"),
+        ("playback_on", "Playback with screen on"), ("sleep_blocked_off", "Sleep blocked with screen off"),
+        ("lid_blocked_off", "Lid handling blocked with screen off"),
+    ):
+        if entry := budget["subsets"].get(key):
+            lines.append(f"{prefix}{label} · {_duration(entry['seconds'])} · {entry['wh']:.2f} Wh · {entry['mean_w']:.2f} W")
+    for state, data in budget["workload"].items():
+        if not data["seconds"]:
+            continue
+        stats = data["means"]
+        fields = [f"Screen {state} activity over {_duration(data['seconds'])}"]
+        for key, unit, factor in (("cpu_cores", " cores", 1), ("gpu_awake_pct", "% GPU awake", 1),
+                                  ("irq_s", " IRQ/s", 1), ("disk_write_Bps", " MB/s disk writes", 1e6),
+                                  ("wifi_tx_Bps", " MB/s Wi-Fi sent", 1e6)):
+            if key in stats:
+                fields.append(f"{stats[key] / factor:.2f}{unit}")
+        lines.append(prefix + " · ".join(fields))
+        for name, label, bands in (
+            ("cpu_load", "CPU", (("below_0.25", "<0.25 core"), ("0.25_to_1", "0.25–1 core"), ("at_least_1", "≥1 core"))),
+            ("wifi_load", "Wi-Fi RX+TX", (("below_100k", "<0.1 MB/s"), ("100k_to_1M", "0.1–1 MB/s"),
+                                         ("at_least_1M", "≥1 MB/s"))),
+        ):
+            entries = [
+                f"{band} · {_duration(item['seconds'])} at {item['mean_w']:.2f} W"
+                for key, band in bands if (item := data[name].get(key))
+            ]
+            if entries:
+                lines.append(f"{prefix}System draw by {label} · " + " | ".join(entries))
+        if data["cpu_leaders"]:
+            top = ", ".join(f"{r['name']} {r['cpu_sec']:.1f}s" for r in data["cpu_leaders"][:4])
+            lines.append(f"{prefix}Observed CPU time · {top}")
+        if data["unit_leaders"]:
+            top = ", ".join(f"{r['name']} {r['cpu_sec']:.1f}s" for r in data["unit_leaders"][:4])
+            span = _duration(data["coverage_sec"]["unit_cpu_pct"])
+            lines.append(f"{prefix}User groups over {span} (includes child CPU time) · {top}")
+        if data["write_leaders"]:
+            top = ", ".join(f"{r['name']} {r['bytes'] / 1e6:.1f} MB" for r in data["write_leaders"][:4])
+            lines.append(f"{prefix}Observed writes · {top}")
+    if "timeline" in budget:
+        lines.extend(["", "### Battery intervals" if markdown else "Battery intervals"])
+        if markdown:
+            lines.extend(["| Ending | Screen | W | Cores | GPU awake | Wi-Fi TX MB/s | Disk write MB/s | CPU leader | Write leader |",
+                          "|---|---|---:|---:|---:|---:|---:|---|---|"])
+        else:
+            lines.append("Ending            Screen     W   Cores   GPU awake   Wi-Fi TX   Disk write   CPU leader / Write leader")
+        for row in budget["timeline"]:
+            data = row["activity"] or {}
+            values = [_fmt_ts(row["end_ts"]), row["screen"], f"{row['mean_w']:.2f}", _fmt(data.get("cpu_cores")),
+                      _fmt(data.get("gpu_awake_pct"), "%", 1), _timeline_rate(data, "wifi_tx_Bps"), _timeline_rate(data, "disk_write_Bps"),
+                      _timeline_top(data, "cpu_pct"), _timeline_top(data, "writes_Bps")]
+            if markdown:
+                lines.append("| " + " | ".join(values) + " |")
+            else:
+                lines.append("  ".join(s.ljust(w) for s, w in zip(values[:7], [16, 5, 5, 6, 10, 9, 11]))
+                             + "  " + " / ".join(values[7:]))
+    return lines
+
+
 def format_report(rep: dict[str, Any], markdown: bool = False) -> str:
     days = rep["days"]
     filters = [
@@ -355,12 +474,17 @@ def format_report(rep: dict[str, Any], markdown: bool = False) -> str:
     ]
     lines: list[str] = []
     suffix = f" ({', '.join(filters)})" if filters else ""
-    title = f"wattbench {days}-day report{suffix}"
+    window = f"{rep['minutes']}-minute" if rep.get("minutes") else f"{days}-day"
+    title = f"wattbench {window} report{suffix}"
     lines.append(f"## {title}" if markdown else f"{title}\n" + "=" * len(title))
 
     if "screen_time" in rep:
         lines.append("")
         lines.extend(_screen_time_lines(rep["screen_time"], markdown))
+
+    if "work_budget" in rep:
+        lines.append("")
+        lines.extend(_budget_lines(rep["work_budget"], markdown))
 
     awake_kp = rep.get("awake_by_kernel_profile")
     if awake_kp is None:
@@ -376,10 +500,10 @@ def format_report(rep: dict[str, Any], markdown: bool = False) -> str:
         if filters:
             lines.append("  No passive battery samples match these filters.")
         else:
-            lines.append("  No passive battery samples yet. Enable `wattbench-logger.timer` or run `wattbench sample`.")
+            lines.append("  No discharging power readings in this window.")
     else:
         if markdown:
-            lines.append("| Kernel | Profile | Screen | Lid | Samples | Median W | Mean W | p90 W | Est. Full Hours |")
+            lines.append("| Kernel | Profile | Screen | Lid | Samples | Median W | Mean W | p90 W | Hours at Mean |")
             lines.append("|---|---|---|---|---:|---:|---:|---:|---:|")
         for kernel, profile, screen, lid, rows in _display_groups(awake_kp):
             ws = sorted(r["discharge_w"] for r in rows)
@@ -387,7 +511,7 @@ def format_report(rep: dict[str, Any], markdown: bool = False) -> str:
             avg = statistics.fmean(ws)
             p90 = ws[min(len(ws) - 1, int(len(ws) * 0.9))]
             full_whs = [r["energy_full_wh"] for r in rows if r["energy_full_wh"]]
-            est_h = (statistics.median(full_whs) / med) if full_whs and med > 0.05 else None
+            est_h = (statistics.median(full_whs) / avg) if full_whs and avg > 0.05 else None
             if markdown:
                 lines.append(
                     f"| `{kernel}` | `{profile}` | {screen} | {lid} | {len(ws)} | {med:.2f} W | {avg:.2f} W | {p90:.2f} W | {_fmt(est_h, ' h', 1)} |"
@@ -395,7 +519,7 @@ def format_report(rep: dict[str, Any], markdown: bool = False) -> str:
             else:
                 lines.append(
                     f"  {kernel:<24s} {profile:<12s} screen={screen:<7s} lid={lid:<7s} "
-                    f"n={len(ws):<5d} med={med:5.2f}W  mean={avg:5.2f}W  p90={p90:5.2f}W  est={_fmt(est_h, 'h', 1)}"
+                    f"n={len(ws):<5d} med={med:5.2f}W  mean={avg:5.2f}W  p90={p90:5.2f}W  hours@mean={_fmt(est_h, 'h', 1)}"
                 )
 
     sleeps = rep["sleep_sessions"]
@@ -421,7 +545,7 @@ def format_report(rep: dict[str, Any], markdown: bool = False) -> str:
             )
     if not sleeps:
         if not unfinished:
-            lines.append("  No suspend sessions logged yet. Install `systemd/wattbench-sleep-hook` to track overnight drain.")
+            lines.append("  No completed suspend sessions in this window.")
     else:
         short_wakes = sum(1 for s in sleeps if s["suspicious_short_wake"])
         hard_resets = sum(1 for s in sleeps if "(hard-reset)" in (s.get("mem_sleep") or ""))
@@ -464,7 +588,8 @@ def format_report(rep: dict[str, Any], markdown: bool = False) -> str:
                 f"{_fmt(s['avg_sleep_w'], ' W', 3)}  {_fmt(s['pct_per_hour'], '%/h', 2)}{q_str}{flag}"
             )
 
-    lines.append("")
-    lines.append("### Recent Benchmarks" if markdown else "Recent Benchmarks:")
-    lines.append(format_run_list(rep["recent_runs"]))
+    if rep["recent_runs"]:
+        lines.append("")
+        lines.append("### Recent Benchmarks" if markdown else "Recent Benchmarks")
+        lines.append(format_run_list(rep["recent_runs"]))
     return "\n".join(lines)

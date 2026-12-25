@@ -86,7 +86,7 @@ wattbench/
 - **`wattbench bench <label>`** — Controlled timed battery benchmarks (`idle`, `video`, `browsing`, `work`, `custom`) storing median/mean/p10/p90 watts, implied full-charge hours, CPU idle residency %, GPU runtime-suspend %, top CPU processes, top IRQs, and full environment fingerprint in SQLite.
 - **`wattbench diff <a> <b>`** — Clean A/B comparison between any two runs with `--markdown` output ready to paste into GitHub issues/PRs.
 - **`wattbench sample` + `wattbench sleep-hook`** — Lightweight systemd timer (passive awake tracking per kernel) and `systemd-sleep` hook (overnight suspend drain in `W` and `%/hr`, Qualcomm `AOSD`/`CXSD`/`DDR` deltas, and spontaneous wake-loop detection).
-- **`wattbench report`** — Estimated screen time, awake battery draw by kernel, power profile, screen power and lid position, plus separate suspend history and benchmarks.
+- **`wattbench report`** — Estimated screen time, a 20-hour power budget from the latest full capacity and charge limit, workload and energy breakdowns, suspend history and benchmarks.
 
 ## Quickstart
 
@@ -145,6 +145,7 @@ python3 -m wattbench doctor
    wattbench report --days 1
    wattbench report --days 7 --profile power-saver --screen on --lid open
    wattbench report --days 7 --screen off --lid closed
+   wattbench report --minutes 60 --timeline
    ```
 
 ### Screen power and lid position
@@ -167,7 +168,9 @@ as `unknown`.
 The existing timer reads counters once per tick. It adds no polling loop
 or root service. The `activity` field in `samples.extra_json` records
 whether ALSA playback or capture is running and whether logind reports
-sleep, idle or lid handling blocked. Missing sensors stay unknown.
+sleep, idle or lid handling blocked. On Omarchy, a read-only call to
+`omarchy-shell lock isLocked` records a lock boolean. No input or
+authentication events are collected. Missing sensors stay unknown.
 
 The `interval` inside `activity` covers the time since the preceding
 sample. It includes CPU cores in use, interrupts, context switches,
@@ -179,9 +182,16 @@ CPU usage measures the watts of an individual application.
 
 The logger keeps up to five CPU leaders and four write leaders by short
 process name, aggregated across matching names. 100% CPU is one core.
-Totals are lower bounds. Processes must survive both samples, and I/O
-counters require read access. A private file in the user runtime directory
-holds only the latest numeric baselines, PIDs, start times and boot ID.
+These lists are partial. Processes must survive both samples, and I/O
+counters require read access. Linux can also charge a child's writes to
+its parent when it exits. Use the disk counters for device throughput.
+
+On cgroup v2, the top five user service and app groups include CPU time
+from short-lived children in surviving groups. Process and group CPU times
+overlap. Never add them. App scopes use their launcher name, which can
+differ from the process name. Instance suffixes are stripped from known
+app scopes. A private file in the user runtime directory holds only the
+latest numeric baselines, group numbers, PIDs, start times and boot ID.
 No process IDs, command lines, window titles, addresses or audio content
 are saved to the sample history. Without a private runtime directory the
 logger still records power and device state. A reboot, a clock step or
@@ -208,6 +218,45 @@ seconds under `screen_time`. Use `on_sec`, `on_while_discharging_sec` and
 `off_while_discharging_sec` for the totals. If `known_sec` is zero, screen
 time is unavailable. The sum of `known_sec`, `suspended_sec` and
 `unknown_sec` covers the requested window.
+
+### Tracking the 20-hour target
+
+`wattbench report --days 1` divides the latest full battery energy by 20.
+When the battery reports a charge limit, it also shows the budget from
+that starting percentage. For example, 53.53 Wh gives 2.68 W from full or
+2.14 W from an 80% charge. Both are optimistic ceilings before a reserve,
+sleep or other time away from work. Wattbench never changes the limit.
+
+The budget integrates whole-system discharge power over elapsed time
+between consecutive readings, interpolating at the window boundary.
+It skips pairs spanning a display or power-source transition, missing
+watts, a reboot, suspend or a gap over 90 seconds. This stricter coverage
+can be shorter than the midpoint screen-time estimate. The budget and
+timeline always cover the full window, independent of sample filters.
+Screen-on and unlocked time can still include idle time. Neither proves
+someone was working. The lock, audio, lid and inhibitor subsets overlap.
+
+The lowest 15-minute screen-on average holds kernel, power profile, lid,
+brightness and refresh readings constant. It is a reference for light
+use. A minute sample can miss a short burst or catch its peak. For a
+cross-check, the report compares the longest continuous screen-on span
+with the battery gauge when at least 15 minutes and 5% of a pack were
+observed at constant full capacity. A coarse gauge can move in 1% steps.
+
+Use `wattbench report --minutes 60 --timeline` after a session. The
+timeline pairs each power interval with activity only when the stored
+counters cover that same interval. CPU and Wi-Fi bands describe the
+whole machine during a workload. They cannot assign watts to an app.
+Compare like workloads at matched brightness, refresh and profile.
+For a labeled, higher-frequency work sample, run
+`wattbench bench normal-work --scenario work --duration 1800 --interval 2`
+on battery while doing normal work.
+
+JSON consumers can read `work_budget.screen_on`, `screen_off`,
+`screen_on_by_condition`, `screen_on_gauge_check`, `lowest_15min` and
+`workload.on` / `workload.off`. Per-metric coverage is in seconds under
+`coverage_sec`. Power is in watts, energy in Wh and throughput in bytes
+per second. The `timeline` key is only included with `--timeline`.
 
 ## Optional: Overnight Suspend Drain & Qualcomm `qcom_stats` Hook
 

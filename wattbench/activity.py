@@ -27,6 +27,13 @@ def _audio(root: Path, direction: str) -> bool | None:
     return any(states) if states else None
 
 
+def _locked() -> bool | None:
+    # Logind's LockedHint can stay false while the Wayland session is locked.
+    # Ask for just the boolean, never the shell's detailed authentication state.
+    value = _run_cmd(["omarchy-shell", "lock", "isLocked"], timeout=1.0)
+    return {"true": True, "false": False}.get(value)
+
+
 def _blocks() -> dict[str, bool] | None:
     # Only flags. Inhibitor descriptions can contain document names or URLs.
     value = _run_cmd([
@@ -132,6 +139,46 @@ def _leaders(old: dict, current: dict, names: dict, seconds: float) -> dict:
     }
 
 
+def _unit_counts(root: Path) -> tuple[dict[str, int], dict[str, str]]:
+    """Non-overlapping cgroup v2 CPU totals. Descendant tasks count even after exit."""
+    uid = os.getuid()
+    base = root / f"sys/fs/cgroup/user.slice/user-{uid}.slice/user@{uid}.service"
+    usage, names = {}, {}
+    # Walk fixed levels only. Never look inside transient agent or container groups.
+    apps = base / "app.slice"
+    graphical = apps / "app-graphical.slice"
+    for parent in (apps, graphical, base / "session.slice"):
+        for path in parent.glob("*"):
+            if path == graphical or path.suffix not in {".scope", ".service", ".slice"}:
+                continue
+            name = path.stem.split("@", 1)[0].replace(r"\x2d", "-")
+            if path.suffix == ".scope":
+                # Only standard app scope names. Drop PID/random instance suffixes.
+                m = re.fullmatch(r"app-(.+)-[0-9a-f]+", name)
+                if not m:
+                    continue
+                name = m[1]
+            if not re.fullmatch(r"[A-Za-z0-9._+-]{1,64}", name) or re.search(r"[0-9a-f]{12,}", name):
+                continue
+            try:
+                key = str(path.stat().st_ino)
+                match = re.search(r"^usage_usec (\d+)$", _read_text(path / "cpu.stat") or "", re.M)
+                if match:
+                    usage[key] = int(match[1])
+                    names[key] = name + path.suffix
+            except OSError:
+                continue
+    return usage, names
+
+
+def _unit_leaders(old: dict, new: dict, names: dict, seconds: float) -> dict:
+    cpu: Counter[str] = Counter()
+    for key, total in new.items():
+        if key in old and total > old[key]:
+            cpu[names[key]] += total - old[key]
+    return {name: round(us / (10000 * seconds), 2) for name, us in cpu.most_common(5)}
+
+
 def _cache_path(db_path: Path) -> Path | None:
     # One session-only counter baseline per database, never a PID history.
     runtime = Path(os.getenv("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}")
@@ -159,19 +206,23 @@ def _write_cache(path: Path, state: dict) -> None:
 
 def collect_activity(snap: dict, db_path: Path, root: Path = Path("/")) -> dict:
     """Only durable aggregates and current context belong in samples.extra_json."""
-    activity = {"playback": _audio(root, "p"), "capture": _audio(root, "c"), "blocked": _blocks()}
+    activity = {
+        "playback": _audio(root, "p"), "capture": _audio(root, "c"),
+        "blocked": _blocks(), "locked": _locked(),
+    }
     try:
         path = _cache_path(db_path)
         if path is None:
             return activity
         previous = _read_text(path)
         counts = _system_counts(root, snap.get("gpu_devfreq", []))
+        units, unit_names = _unit_counts(root)
         _, processes = read_proc_cpu_ticks(root)
         writes = read_proc_write_bytes(processes, root)
         now = {
             "ts": snap["timestamp"], "mono": snap["monotonic_sec"],
             "boot": _read_text(root / "proc/sys/kernel/random/boot_id"),
-            "counts": counts,
+            "counts": counts, "units": units,
             "proc": {str(pid): (start, ticks, writes.get(pid)) for pid, (_, ticks, start) in processes.items()},
         }
         _write_cache(path, now)
@@ -187,6 +238,10 @@ def collect_activity(snap: dict, db_path: Path, root: Path = Path("/")) -> dict:
                     **_rates(old["counts"], counts, seconds),
                     **_leaders(old["proc"], now["proc"], names, seconds),
                 }
+                if units and old.get("units"):
+                    activity["interval"]["unit_cpu_pct"] = _unit_leaders(
+                        old["units"], units, unit_names, seconds
+                    )
     except (OSError, ValueError, KeyError, TypeError, IndexError, AttributeError):
         # Telemetry is optional. Even a corrupt baseline must not lose battery data.
         pass

@@ -6,7 +6,10 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from wattbench.activity import _audio, _blocks, _cache_path, _leaders, _rates, _system_counts, collect_activity
+from wattbench.activity import (
+    _audio, _blocks, _cache_path, _leaders, _locked, _rates, _system_counts, _unit_counts,
+    _unit_leaders, collect_activity,
+)
 from wattbench.collectors import _power_profile, collect_passive_snapshot
 from wattbench.storage import WattbenchStore
 
@@ -21,6 +24,9 @@ class ActivityTests(unittest.TestCase):
         env = patch.dict(os.environ, XDG_RUNTIME_DIR=temp.name)
         env.start()
         self.addCleanup(env.stop)
+        lock = patch("wattbench.activity._locked", return_value=None)
+        lock.start()
+        self.addCleanup(lock.stop)
 
     def write(self, name, text):
         p = self.root / name
@@ -59,6 +65,12 @@ class ActivityTests(unittest.TestCase):
             })
 
     def test_context_and_direct_profile_fallback(self):
+        with patch("wattbench.activity._run_cmd", side_effect=["true", "false", None, "unsupported"]) as cmd:
+            self.assertTrue(_locked())
+            self.assertFalse(_locked())
+            self.assertIsNone(_locked())
+            self.assertIsNone(_locked())
+            cmd.assert_called_with(["omarchy-shell", "lock", "isLocked"], timeout=1.0)
         self.assertIsNone(_audio(self.root, "p"))
         self.write("proc/asound/card0/pcm0p/sub0/status", "state: RUNNING\n")
         self.write("proc/asound/card0/pcm1c/sub0/status", "closed\n")
@@ -111,3 +123,26 @@ class ActivityTests(unittest.TestCase):
         self.assertNotIn("video", snap)
         self.assertNotIn("qcom_stats", snap)
         self.assertIn("display", snap)
+
+    def test_units_cover_descendants_once_and_omit_instance_identifiers(self):
+        uid = os.getuid()
+        base = f"sys/fs/cgroup/user.slice/user-{uid}.slice/user@{uid}.service/"
+        for path, usec in (
+            ("app.slice/app-graphical.slice", 4_000_000),
+            ("app.slice/app-graphical.slice/app-web-12345.scope", 1_000_000),
+            ("app.slice/app-graphical.slice/app-web-56789.scope", 2_000_000),
+            ("app.slice/app-test.slice", 3_000_000),
+            ("app.slice/app-test.slice/private-name.service", 2_000_000),
+            ("app.slice/backup@private.service", 100_000),
+            ("session.slice/wayland.service", 800_000),
+            ("session.slice/libpod-12345678.scope", 3_000_000),
+        ):
+            self.write(base + path + "/cpu.stat", f"usage_usec {usec}\n")
+        totals, names = _unit_counts(self.root)
+        self.assertEqual(len(totals), 5)
+        before = {k: 0 for k in totals}
+        self.assertEqual(_unit_leaders(before, totals, names, 10), {
+            "web.scope": 30, "app-test.slice": 30, "backup.service": 1, "wayland.service": 8,
+        })
+        self.assertEqual(_unit_leaders({}, totals, names, 10), {})
+        self.assertEqual(_unit_leaders(totals, before, names, 10), {})

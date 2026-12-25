@@ -195,6 +195,7 @@ def collect_battery(root: Path = Path("/"), battery_name: str | None = None) -> 
         else None
     )
 
+    charge_limit = _read_int(bat_dir / "charge_control_end_threshold")
     temp_raw = _read_int(bat_dir / "temp")
     temp_c = round(temp_raw / 10.0, 1) if temp_raw is not None else None
 
@@ -203,6 +204,7 @@ def collect_battery(root: Path = Path("/"), battery_name: str | None = None) -> 
         "name": bat_dir.name,
         "status": status,
         "capacity_pct": capacity,
+        "charge_limit_pct": charge_limit if charge_limit and 0 < charge_limit <= 100 else None,
         "voltage_v": round(voltage_uv / 1_000_000.0, 3) if voltage_uv is not None else None,
         "net_power_w": round(net_power_w, 3) if net_power_w is not None else None,
         "discharge_w": round(discharge_w, 3) if discharge_w is not None else None,
@@ -235,7 +237,8 @@ def collect_cpuidle(root: Path = Path("/")) -> dict[str, Any]:
                 driver = _read_text(idle_dir / "driver/name") or _read_text(
                     cpu_root / "cpuidle/current_driver"
                 )
-            for state_dir in sorted(idle_dir.glob("state[0-9]*")):
+            states = (d for d in idle_dir.glob("state[0-9]*") if d.name[5:].isdigit())
+            for state_dir in sorted(states, key=lambda d: int(d.name[5:])):
                 name = _read_text(state_dir / "name") or state_dir.name
                 desc = _read_text(state_dir / "desc") or ""
                 time_us = _read_int(state_dir / "time") or 0

@@ -9,6 +9,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from .budget import PowerBudget
 from .screen_time import MAX_GAP_SEC, estimate_screen_time
 
 
@@ -241,6 +242,8 @@ class WattbenchStore:
                 for m in disp.get("monitors", [])
             ],
         }
+        if bat.get("charge_limit_pct") is not None:
+            extra["charge_limit_pct"] = bat["charge_limit_pct"]
         if "activity" in snap:
             extra["activity"] = snap["activity"]
         cur = self.conn.execute(
@@ -417,9 +420,11 @@ class WattbenchStore:
         *,
         screen_state: str | None = None,
         lid_state: str | None = None,
+        minutes: int | None = None,
+        timeline: bool = False,
     ) -> dict[str, Any]:
         now = time.time()
-        cutoff = now - (days * 86400.0)
+        cutoff = now - (minutes * 60.0 if minutes is not None else days * 86400.0)
 
         sql = """
             SELECT ts, kernel, power_profile, discharge_w, energy_full_wh, brightness_pct, refresh_hz,
@@ -494,25 +499,39 @@ class WattbenchStore:
 
         # Duration needs the complete timeline, including charging, missing
         # watt readings and the sample just before the window boundary.
-        timeline = self.conn.execute(
-            """
-            SELECT id, ts, monotonic_sec, kernel, status, screen_state, lid_state
+        columns = {r["name"] for r in self.conn.execute("PRAGMA table_info(samples)")}
+        extra = "extra_json" if "extra_json" in columns else "NULL AS extra_json"
+        energy = "energy_now_wh" if "energy_now_wh" in columns else "NULL AS energy_now_wh"
+        capacity = self.conn.execute(
+            f"""SELECT energy_full_wh, {extra} FROM samples
+            WHERE ts <= ? AND energy_full_wh > 0.05
+            ORDER BY ts DESC, id DESC LIMIT 1""",
+            (now,),
+        ).fetchone()
+        budget = PowerBudget(capacity, timeline=timeline)
+        readings = self.conn.execute(
+            f"""
+            SELECT id, ts, monotonic_sec, kernel, status, screen_state, lid_state,
+                   discharge_w, power_profile, brightness_pct, refresh_hz, energy_full_wh, {energy}, {extra}
             FROM samples WHERE ts BETWEEN ? AND ? ORDER BY ts, id
             """,
             (cutoff - MAX_GAP_SEC, now),
         )
         screen_time = estimate_screen_time(
-            timeline, cutoff, now, sleep_rows, eff_boot,
+            readings, cutoff, now, sleep_rows, eff_boot,
             state_row["pre_ts"] if state_row else None,
+            observe=budget.observe,
         )
-        runs = self.list_runs(limit=15)
+        runs = [r for r in self.list_runs(limit=15) if cutoff <= r["created_at"] <= now]
 
         return {
-            "days": days,
+            "days": days if minutes is None else minutes / 1440,
+            "minutes": minutes,
             "profile_filter": power_profile,
             "screen_filter": screen_state,
             "lid_filter": lid_state,
             "screen_time": screen_time,
+            "work_budget": budget.summary(),
             "awake_by_kernel": by_kernel,
             "awake_by_kernel_profile": awake_by_kernel_profile,
             "sleep_sessions": [dict(r) for r in sleep_rows if r["post_ts"] >= cutoff],
