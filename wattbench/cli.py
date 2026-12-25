@@ -8,8 +8,9 @@ import sys
 from pathlib import Path
 
 from . import __version__
+from .activity import collect_activity
 from .bench import diff_runs, run_benchmark
-from .collectors import collect_sleep_snapshot, collect_snapshot
+from .collectors import collect_passive_snapshot, collect_sleep_snapshot, collect_snapshot
 from .doctor import run_doctor
 from .formatting import format_diff, format_doctor, format_report, format_run, format_run_list
 from .storage import WattbenchStore
@@ -160,8 +161,9 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.command == "sample":
-        snap = collect_snapshot(battery_name=args.battery)
+        snap = collect_passive_snapshot(battery_name=args.battery)
         with WattbenchStore(args.db) as store:
+            snap["activity"] = collect_activity(snap, store.db_path)
             sid = store.save_sample(snap)
         if not args.quiet:
             bat = snap.get("battery", {})

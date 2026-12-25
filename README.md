@@ -121,8 +121,7 @@ python3 -m wattbench doctor
    Linux `/proc/<pid>/io` counters for processes visible at both ends of
    the window. These measure writes attributed to an app, which can differ
    from physical SSD traffic. Backups and builds can also produce bursts.
-   Only `doctor` reads these counters. The passive logger stores no process
-   I/O history.
+   The passive logger also saves bounded summaries of the busiest processes.
 
 2. **Capture a clean baseline on battery** (fixed brightness, clean workspace):
    ```bash
@@ -162,6 +161,31 @@ off or disabled. The logger keeps the source and individual output states
 in `samples.extra_json`. Lid position comes from ACPI or a lid switch
 tracked by systemd-logind. Unavailable readings and older samples appear
 as `unknown`.
+
+### What the minute logger records
+
+The existing timer reads counters once per tick. It adds no polling loop
+or root service. The `activity` field in `samples.extra_json` records
+whether ALSA playback or capture is running and whether logind reports
+sleep, idle or lid handling blocked. Missing sensors stay unknown.
+
+The `interval` inside `activity` covers the time since the preceding
+sample. It includes CPU cores in use, interrupts, context switches,
+process starts, idle entries, deepest CPU idle residency, GPU runtime
+active percentage, physical disk throughput and Wi-Fi traffic. Tailscale
+traffic is shown separately because it can also cross the Wi-Fi interface.
+GPU runtime activity is the time the device was awake. Neither this nor
+CPU usage measures the watts of an individual application.
+
+The logger keeps up to five CPU leaders and four write leaders by short
+process name, aggregated across matching names. 100% CPU is one core.
+Totals are lower bounds. Processes must survive both samples, and I/O
+counters require read access. A private file in the user runtime directory
+holds only the latest numeric baselines, PIDs, start times and boot ID.
+No process IDs, command lines, window titles, addresses or audio content
+are saved to the sample history. Without a private runtime directory the
+logger still records power and device state. A reboot, a clock step or
+a gap over 90 seconds starts a new baseline.
 
 ### Reading the daily screen-time estimate
 

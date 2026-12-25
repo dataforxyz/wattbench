@@ -55,6 +55,17 @@ def _run_cmd(cmd: list[str], timeout: float = 3.0) -> str | None:
         return None
 
 
+def _power_profile() -> str | None:
+    # Avoid starting the Python powerprofilesctl CLI on each timer tick.
+    service = "org.freedesktop.UPower.PowerProfiles"
+    value = _run_cmd([
+        "busctl", "--auto-start=no", "--timeout=1s", "get-property", service,
+        "/org/freedesktop/UPower/PowerProfiles", service, "ActiveProfile",
+    ])
+    match = re.fullmatch(r's "([a-zA-Z0-9_-]+)"', value or "")
+    return match[1] if match else _run_cmd(["powerprofilesctl", "get"])
+
+
 def collect_system_info(root: Path = Path("/")) -> dict[str, Any]:
     os_release: dict[str, str] = {}
     os_rel_text = _read_text(root / "etc/os-release")
@@ -517,13 +528,18 @@ def collect_gpu_devfreq(root: Path = Path("/")) -> list[dict[str, Any]]:
     return devices
 
 
-def collect_pcie(root: Path = Path("/")) -> dict[str, Any]:
+def _aspm_policy(root: Path) -> tuple[str | None, str | None]:
     aspm_raw = _read_text(root / "sys/module/pcie_aspm/parameters/policy")
     aspm_active = None
     if aspm_raw:
         m = re.search(r"\[([^\]]+)\]", aspm_raw)
         aspm_active = m.group(1) if m else aspm_raw
 
+    return aspm_active, aspm_raw
+
+
+def collect_pcie(root: Path = Path("/")) -> dict[str, Any]:
+    aspm_active, aspm_raw = _aspm_policy(root)
     lspci_names: dict[str, str] = {}
     lspci_out = _run_cmd(["lspci", "-D"])
     if lspci_out:
@@ -643,7 +659,7 @@ def collect_video_devices(root: Path = Path("/")) -> dict[str, Any]:
     }
 
 
-def collect_thermals_and_fan(root: Path = Path("/")) -> dict[str, Any]:
+def collect_thermals_and_fan(root: Path = Path("/"), *, cpu_only: bool = False) -> dict[str, Any]:
     hwmon_dir = root / "sys/class/hwmon"
     fans: list[dict[str, Any]] = []
     temps: dict[str, float] = {}
@@ -665,7 +681,7 @@ def collect_thermals_and_fan(root: Path = Path("/")) -> dict[str, Any]:
             low = name.lower()
             is_cpu = "cpu" in low
             is_tracked = any(k in low for k in ("nvme", "ath12k", "iwlwifi", "qcom_battmgr", "gpuss"))
-            if not (is_cpu or is_tracked):
+            if not (is_cpu or (is_tracked and not cpu_only)):
                 continue
             for temp_file in sorted(entry.glob("temp*_input")):
                 val = _read_int(temp_file)
@@ -869,6 +885,21 @@ def collect_sleep_snapshot(root: Path = Path("/"), battery_name: str | None = No
         "system": collect_system_info(root),
         "battery": collect_battery(root, battery_name=battery_name),
         "qcom_stats": collect_qcom_stats(root),
+    }
+
+
+def collect_passive_snapshot(root: Path = Path("/"), battery_name: str | None = None) -> dict[str, Any]:
+    """Fields actually used by the passive logger. Leave device audits to doctor."""
+    return {
+        "timestamp": time.time(),
+        "monotonic_sec": time.monotonic(),
+        "system": {"kernel": platform.release(), "power_profile": _power_profile()},
+        "battery": collect_battery(root, battery_name=battery_name),
+        "display": collect_display(root),
+        "gpu_devfreq": collect_gpu_devfreq(root),
+        "pcie": {"aspm_policy": _aspm_policy(root)[0]},
+        "wifi": collect_wifi(root),
+        "thermals": collect_thermals_and_fan(root, cpu_only=True),
     }
 
 

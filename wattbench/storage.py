@@ -241,6 +241,8 @@ class WattbenchStore:
                 for m in disp.get("monitors", [])
             ],
         }
+        if "activity" in snap:
+            extra["activity"] = snap["activity"]
         cur = self.conn.execute(
             """
             INSERT INTO samples (
@@ -264,7 +266,7 @@ class WattbenchStore:
                 sys_info.get("power_profile"),
                 therm.get("max_fan_rpm"),
                 therm.get("temps_c", {}).get("cpu_max"),
-                json.dumps(extra),
+                json.dumps(extra, separators=(",", ":")),
                 disp.get("screen_state") or "unknown",
                 disp.get("lid_state") or "unknown",
                 snap.get("monotonic_sec"),
