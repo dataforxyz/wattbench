@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from .budget import PowerBudget
+from .budget import PowerBudget, TaggedWork
 from .screen_time import MAX_GAP_SEC, estimate_screen_time
 
 
@@ -412,6 +412,41 @@ class WattbenchStore:
             "qcom_delta": qcom_delta,
         }
 
+    def _latest_discharge(
+        self, start: float, end: float, sleeps: list[sqlite3.Row], boot: float | None, pending: float | None,
+    ) -> dict[str, Any] | None:
+        """Latest sequence of battery readings, including any unobserved time inside it."""
+        rows = self.conn.execute(
+            """SELECT id, ts, monotonic_sec, kernel, status, screen_state, lid_state,
+                      capacity_pct, energy_now_wh, energy_full_wh
+               FROM samples WHERE ts BETWEEN ? AND ? ORDER BY ts DESC, id DESC""",
+            (start, end),
+        )
+        series: list[sqlite3.Row] = []
+        for row in rows:
+            if not series and row["status"] != "Discharging":
+                continue
+            if row["status"] != "Discharging" or row["energy_now_wh"] is None:
+                break
+            if series:
+                newer = series[-1]
+                # Stop on a possible top-up, gauge recalibration or clock correction.
+                if (row["id"] + 1 != newer["id"] or row["ts"] >= newer["ts"]
+                        or row["energy_now_wh"] < newer["energy_now_wh"]
+                        or row["energy_full_wh"] != newer["energy_full_wh"]):
+                    break
+            series.append(row)
+        if len(series) < 2:
+            return None
+        first, last = series[-1], series[0]
+        times = estimate_screen_time(reversed(series), first["ts"], last["ts"], sleeps, boot, pending)
+        return {
+            "start_ts": first["ts"], "end_ts": last["ts"], "start_pct": first["capacity_pct"],
+            "end_pct": last["capacity_pct"], "start_wh": first["energy_now_wh"],
+            "end_wh": last["energy_now_wh"], "gauge_drop_wh": first["energy_now_wh"] - last["energy_now_wh"],
+            "screen_time": times,
+        }
+
     def query_report(
         self,
         days: int = 30,
@@ -508,7 +543,11 @@ class WattbenchStore:
             ORDER BY ts DESC, id DESC LIMIT 1""",
             (now,),
         ).fetchone()
-        budget = PowerBudget(capacity, timeline=timeline)
+        work_runs = self.conn.execute(
+            "SELECT created_at, data_json FROM runs WHERE scenario = 'work' AND created_at BETWEEN ? AND ?",
+            (cutoff, now),
+        )
+        budget = PowerBudget(capacity, TaggedWork(work_runs, cutoff), timeline=timeline)
         readings = self.conn.execute(
             f"""
             SELECT id, ts, monotonic_sec, kernel, status, screen_state, lid_state,
@@ -517,11 +556,11 @@ class WattbenchStore:
             """,
             (cutoff - MAX_GAP_SEC, now),
         )
-        screen_time = estimate_screen_time(
-            readings, cutoff, now, sleep_rows, eff_boot,
-            state_row["pre_ts"] if state_row else None,
-            observe=budget.observe,
-        )
+        pending = state_row["pre_ts"] if state_row else None
+        screen_time = estimate_screen_time(readings, cutoff, now, sleep_rows, eff_boot, pending, observe=budget.observe)
+        latest = None
+        if {"energy_now_wh", "capacity_pct"} <= columns:
+            latest = self._latest_discharge(cutoff, now, sleep_rows, eff_boot, pending)
         runs = [r for r in self.list_runs(limit=15) if cutoff <= r["created_at"] <= now]
 
         return {
@@ -531,6 +570,7 @@ class WattbenchStore:
             "screen_filter": screen_state,
             "lid_filter": lid_state,
             "screen_time": screen_time,
+            "latest_discharge": latest,
             "work_budget": budget.summary(),
             "awake_by_kernel": by_kernel,
             "awake_by_kernel_profile": awake_by_kernel_profile,

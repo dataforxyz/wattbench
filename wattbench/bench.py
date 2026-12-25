@@ -125,6 +125,7 @@ def run_benchmark(
     _, procs_before = read_proc_cpu_ticks(root)
     irqs_before = read_interrupts(root)
 
+    started_at = time.time()
     t_start = time.monotonic()
     samples: list[dict[str, Any]] = []
     total_steps = max(1, int(round(duration_sec / interval_sec)))
@@ -156,6 +157,7 @@ def run_benchmark(
         time.sleep(rem)
 
     elapsed = time.monotonic() - t_start
+    finished_at = time.time()
     end_snap = collect_snapshot(root=root, battery_name=battery_name)
     _, procs_after = read_proc_cpu_ticks(root)
     irqs_after = read_interrupts(root)
@@ -198,7 +200,8 @@ def run_benchmark(
     pci_on = [d["slot"] for d in end_snap.get("pcie", {}).get("devices", []) if d.get("control") == "on"]
 
     return {
-        "created_at": time.time(),
+        "started_at": started_at,
+        "created_at": finished_at,
         "label": label,
         "scenario": scenario,
         "notes": notes,

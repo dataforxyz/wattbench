@@ -170,7 +170,7 @@ def format_run(run: dict[str, Any], markdown: bool = False) -> str:
         lines.append(f"| Model / Kernel | {e.get('model')} / `{e.get('kernel')}` |")
         lines.append(f"| Duration | {_fmt(s.get('duration_sec'), ' s', 1)} ({s.get('samples_count')} samples) |")
         lines.append(f"| Median / Mean Power | **{_fmt(s.get('median_w'), ' W')}** / {_fmt(s.get('mean_w'), ' W')} (p10={_fmt(s.get('p10_w'), 'W')}, p90={_fmt(s.get('p90_w'), 'W')}) |")
-        lines.append(f"| Est. Full Battery Life | **{_fmt(s.get('est_hours_full'), ' h', 1)}** (on {_fmt(s.get('energy_full_wh'), ' Wh')}) |")
+        lines.append(f"| Full battery at median draw | **{_fmt(s.get('est_hours_full'), ' h', 1)}** (on {_fmt(s.get('energy_full_wh'), ' Wh')}) |")
         lines.append(f"| Display at end | {_display_power(e)}, {_fmt(e.get('refresh_hz'), ' Hz', 0)} @ {_fmt(e.get('brightness_pct'), '%', 0)} |")
         lines.append(f"| Profile / Wi-Fi PS / ASPM | `{e.get('power_profile')}` / `{_fmt(e.get('wifi_power_save'))}` / `{e.get('aspm_policy')}` |")
         lines.append(f"| GPU Runtime Suspended | {_fmt(s.get('gpu_suspended_pct'), '%', 1)} |")
@@ -182,7 +182,7 @@ def format_run(run: dict[str, Any], markdown: bool = False) -> str:
         lines.append(
             f"Power:    median {_fmt(s.get('median_w'), ' W')} | mean {_fmt(s.get('mean_w'), ' W')} | "
             f"p10 {_fmt(s.get('p10_w'), ' W')} | p90 {_fmt(s.get('p90_w'), ' W')} | "
-            f"est full: {_fmt(s.get('est_hours_full'), ' h', 1)}"
+            f"full at median {_fmt(s.get('est_hours_full'), ' h', 1)}"
         )
         lines.append(
             f"Config:   {_display_power(e)} at end | {_fmt(e.get('refresh_hz'), ' Hz', 0)} @ {_fmt(e.get('brightness_pct'), '%', 0)} | "
@@ -258,7 +258,7 @@ def format_diff(diff: dict[str, Any], markdown: bool = False) -> str:
         pct_str = f" ({_fmt_signed(mw.get('delta_pct'), '%', 1)})" if mw.get("delta_pct") is not None else ""
         lines.append(f"| **Median Power** | {_fmt(mw['before'], ' W')} | {_fmt(mw['after'], ' W')} | **{_fmt_signed(mw['delta'], ' W')}**{pct_str} |")
         eh = m["est_hours_full"]
-        lines.append(f"| **Est. Battery Life** | {_fmt(eh['before'], ' h', 1)} | {_fmt(eh['after'], ' h', 1)} | **{_fmt_signed(eh['delta'], ' h', 1)}** |")
+        lines.append(f"| **Hours at median** | {_fmt(eh['before'], ' h', 1)} | {_fmt(eh['after'], ' h', 1)} | **{_fmt_signed(eh['delta'], ' h', 1)}** |")
         iq = m["irq_per_sec"]
         lines.append(f"| Interrupts | {_fmt(iq['before'], '/s', 1)} | {_fmt(iq['after'], '/s', 1)} | {_fmt_signed(iq['delta'], '/s', 1)} |")
         gp = m["gpu_suspended_pct"]
@@ -270,7 +270,7 @@ def format_diff(diff: dict[str, Any], markdown: bool = False) -> str:
         pct_str = f" ({_fmt_signed(mw.get('delta_pct'), '%', 1)})" if mw.get("delta_pct") is not None else ""
         eh = m["est_hours_full"]
         lines.append(f"Median Power:      {_fmt(mw['before'], ' W'):>8s} -> {_fmt(mw['after'], ' W'):>8s}   ({_fmt_signed(mw['delta'], ' W')}{pct_str})")
-        lines.append(f"Est. Battery Life: {_fmt(eh['before'], ' h', 1):>8s} -> {_fmt(eh['after'], ' h', 1):>8s}   ({_fmt_signed(eh['delta'], ' h', 1)})")
+        lines.append(f"Hours at median:   {_fmt(eh['before'], ' h', 1):>8s} -> {_fmt(eh['after'], ' h', 1):>8s}   ({_fmt_signed(eh['delta'], ' h', 1)})")
         iq = m["irq_per_sec"]
         lines.append(f"Interrupts/sec:    {_fmt(iq['before'], '/s', 1):>8s} -> {_fmt(iq['after'], '/s', 1):>8s}   ({_fmt_signed(iq['delta'], '/s', 1)})")
         gp = m["gpu_suspended_pct"]
@@ -372,6 +372,18 @@ def _budget_lines(budget: dict, markdown: bool) -> list[str]:
             f"{prefix}{limit['pct']:.0f}% charge limit · {limit['wh']:.2f} Wh · "
             f"target {limit['target_w']:.2f} W before reserve"
         )
+    work = budget["tagged_work"]
+    if work["window_sec"]:
+        info = f"{_duration(work['seconds'])} on battery, unlocked and lit out of {_duration(work['window_sec'])} tagged"
+        if work["mean_w"]:
+            info += f" · {work['wh']:.2f} Wh · {work['mean_w']:.2f} W"
+            if full and work["seconds"] >= 900:
+                info += f" · {work['projected_hours']:.1f}h from full"
+                if limit and limit["pct"] < 100:
+                    info += f" · {limit['wh'] / work['mean_w']:.1f}h from {limit['pct']:.0f}%"
+        lines.append(f"{prefix}Tagged work · {info}")
+    else:
+        lines.append(f"{prefix}No timed work labels in this window.")
     on = budget["screen_on"]
     if on["seconds"]:
         projection = ""
@@ -406,6 +418,11 @@ def _budget_lines(budget: dict, markdown: bool) -> list[str]:
         closed = budget["subsets"].get("closed_off")
         detail = f" · {closed['wh']:.2f} Wh with lid closed" if closed else ""
         lines.append(f"{prefix}Awake with screen off {_duration(off['seconds'])} · {off['wh']:.2f} Wh{detail}")
+    for screen, repeat in budget.get("longest_repeated_readings", {}).items():
+        lines.append(
+            f"{prefix}Meter repeated {repeat['watts']:.3f} W and the same energy for "
+            f"{_duration(repeat['seconds'])} with screen {screen}. Short estimates may be stale."
+        )
     for key, label in (
         ("unlocked_on", "Screen on and unlocked"), ("locked_on", "Screen on and locked"),
         ("closed_on", "Screen on with lid closed"), ("locked_off", "Locked with screen off"),
@@ -492,6 +509,23 @@ def format_report(rep: dict[str, Any], markdown: bool = False) -> str:
     if "screen_time" in rep:
         lines.append("")
         lines.extend(_screen_time_lines(rep["screen_time"], markdown))
+
+    if span := rep.get("latest_discharge"):
+        title = "Latest battery stretch in this window"
+        prefix = "- " if markdown else "  "
+        lines.extend(["", f"### {title}" if markdown else title])
+        times = span["screen_time"]
+        lines.append(
+            f"{prefix}{_fmt_ts(span['start_ts'])} → {_fmt_ts(span['end_ts'])} · "
+            f"{_fmt(span['start_pct'], '%', 0)} → {_fmt(span['end_pct'], '%', 0)} · "
+            f"gauge drop {span['gauge_drop_wh']:.2f} Wh"
+        )
+        lit = _duration(times["on_sec"]) if times["known_sec"] else "unavailable"
+        off = _duration(times["off_sec"]) if times["known_sec"] else "unavailable"
+        lines.append(
+            f"{prefix}Elapsed {_duration(times['window_sec'])} · Screen on {lit} · Awake screen off {off} · "
+            f"Suspended {_duration(times['suspended_sec'])} · Unknown {_duration(times['unknown_sec'])}"
+        )
 
     if "work_budget" in rep:
         lines.append("")

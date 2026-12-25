@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import math
 from collections import Counter, defaultdict, deque
+from collections.abc import Iterable
 from dataclasses import dataclass
 from sqlite3 import Row
 from typing import Any
@@ -169,6 +170,29 @@ class WriterWatch:
         }
 
 
+class RepeatedReadings:
+    """Find long runs with identical power and remaining energy, even on a busy CPU."""
+
+    def __init__(self) -> None:
+        self.last_id: int | None = None
+        self.start_ts = 0.0
+        self.longest: dict[str, dict] = {}
+
+    def add(self, left: Row, right: Row, lo: float, hi: float) -> None:
+        if (left["discharge_w"] != right["discharge_w"]
+                or left["energy_now_wh"] is None or left["energy_now_wh"] != right["energy_now_wh"]):
+            return
+        if left["id"] != self.last_id:
+            self.start_ts = lo
+        self.last_id = right["id"]
+        seconds = hi - self.start_ts
+        screen = right["screen_state"]
+        if seconds >= 90 and seconds > self.longest.get(screen, {}).get("seconds", 0):
+            self.longest[screen] = {
+                "start_ts": self.start_ts, "end_ts": hi, "seconds": seconds, "watts": right["discharge_w"],
+            }
+
+
 class GaugeCheck:
     """Compare the longest uninterrupted lit interval against the fuel gauge."""
 
@@ -204,10 +228,45 @@ class GaugeCheck:
             }
 
 
+class TaggedWork:
+    """Union of explicitly tagged work runs, intersected with valid, unlocked display time."""
+
+    def __init__(self, runs: Iterable[Row], cutoff: float) -> None:
+        windows = []
+        for run in runs:
+            try:
+                data = json.loads(run["data_json"])
+            except (TypeError, ValueError):
+                continue
+            start = data.get("started_at") if isinstance(data, dict) else None
+            end = run["created_at"]
+            # Older benchmarks lack exact starting times. Leave them in run history.
+            if _number(start) and max(start, cutoff) < end:
+                windows.append((max(start, cutoff), end))
+        self.windows: deque[tuple[float, float]] = deque()
+        for start, end in sorted(windows):
+            if self.windows and self.windows[-1][1] >= start:
+                a, b = self.windows.pop()
+                start, end = a, max(b, end)
+            self.windows.append((start, end))
+        self.seconds = sum(end - start for start, end in self.windows)
+        self.covered = Energy()
+
+    def add(self, lo: float, hi: float, first: float, last: float) -> None:
+        while self.windows and self.windows[0][1] <= lo:
+            self.windows.popleft()
+        for start, end in self.windows:
+            if start >= hi:
+                break
+            a, b = max(start, lo), min(end, hi)
+            mid = (a + b) / 2
+            self.covered.add(b - a, first + (last - first) * (mid - lo) / (hi - lo))
+
+
 class PowerBudget:
     """Estimate whole-system energy separately for each known screen state."""
 
-    def __init__(self, capacity: Row | None, timeline: bool = False):
+    def __init__(self, capacity: Row | None, work: TaggedWork, timeline: bool = False):
         full_wh = capacity["energy_full_wh"] if capacity is not None else None
         self.full_wh = full_wh if _positive(full_wh) else None
         limit = _extra(capacity).get("charge_limit_pct") if capacity is not None else None
@@ -216,7 +275,9 @@ class PowerBudget:
         self.groups: dict[tuple, Energy] = defaultdict(Energy)
         self.workloads = {"on": Workload(), "off": Workload()}
         self.gauge = GaugeCheck()
+        self.repeated = RepeatedReadings()
         self.writers = WriterWatch()
+        self.work = work
         self.series: list[dict] | None = [] if timeline else None
         self.best: dict | None = None
         self._window: deque = deque()
@@ -267,11 +328,14 @@ class PowerBudget:
         last = w0 + (w1 - w0) * (hi - a) / (b - a)
         watts = (first + last) / 2
         self.energy[screen].add(seconds, watts)
+        self.repeated.add(left, right, lo, hi)
         before = _activity(left)
         if _same_flag(before, after, "locked"):
             self.energy["locked_" + screen].add(seconds, watts)
         elif before.get("locked") is False and after.get("locked") is False:
             self.energy["unlocked_" + screen].add(seconds, watts)
+            if screen == "on":
+                self.work.add(lo, hi, first, last)
         if left["lid_state"] == right["lid_state"] == "closed":
             self.energy["closed_" + screen].add(seconds, watts)
         if screen == "off":
@@ -307,6 +371,7 @@ class PowerBudget:
             "target_hours": TARGET_HOURS,
             "full_wh": self.full_wh,
             "target_w": self.full_wh / TARGET_HOURS if self.full_wh else None,
+            "tagged_work": {"window_sec": self.work.seconds, **self.work.covered.summary(self.full_wh)},
             "screen_on": self.energy["on"].summary(self.full_wh),
             "screen_off": self.energy["off"].summary(self.full_wh),
             "subsets": {k: v.summary(self.full_wh) for k, v in self.energy.items() if k not in {"on", "off"}},
@@ -316,6 +381,7 @@ class PowerBudget:
             ],
             "lowest_15min": self.best,
             "screen_on_gauge_check": self.gauge.best,
+            "longest_repeated_readings": self.repeated.longest,
             "writer_watch": self.writers.summary(),
             "workload": {state: value.summary(self.full_wh) for state, value in self.workloads.items()},
         }

@@ -245,12 +245,22 @@ timeline always cover the full window, independent of sample filters.
 Screen-on and unlocked time can still include idle time. Neither proves
 someone was working. The lock, audio, lid and inhibitor subsets overlap.
 
+The `latest_discharge` section isolates the latest sequence of discharging
+readings inside the requested window. It stops at a recorded power change,
+energy increase, missing energy value, full-capacity change or out-of-order
+row. Endpoints are observations. A charge while logging was offline could
+go undetected. The gauge drop includes suspend and any intervening gaps.
+Only measured screen time counts, and elapsed time includes unknown time.
+
 The lowest 15-minute screen-on average holds kernel, power profile, lid,
 brightness and refresh readings constant. It is a reference for light
 use. A minute sample can miss a short burst or catch its peak. For a
 cross-check, the report compares the longest continuous screen-on span
 with the battery gauge when at least 15 minutes and 5% of a pack were
 observed at constant full capacity. A coarse gauge can move in 1% steps.
+When both power and remaining energy repeat for at least 90 seconds, the
+report flags the longest such span for each display state. Constant values
+can be legitimate, so readings are retained.
 
 Use `wattbench report --minutes 60 --timeline` after a session. The
 timeline pairs each power interval with activity only when the stored
@@ -260,6 +270,16 @@ Compare like workloads at matched brightness, refresh and profile.
 For a labeled, higher-frequency work sample, run
 `wattbench bench normal-work --scenario work --duration 1800 --interval 2`
 on battery while doing normal work.
+
+Completed `work` benchmarks mark time windows in the daily report.
+`work_budget.tagged_work.window_sec` counts overlapping labels only once.
+The separate `seconds`, `wh` and `mean_w` fields use the portion covered by
+valid passive discharge intervals with the display on and both endpoints
+known to be unlocked. Lock transitions and unavailable lock sensors reduce
+coverage. Benchmark samples have their own higher-frequency statistics.
+Historical runs without a recorded start time stay in benchmark history.
+The text report shows a work projection after 15 covered minutes. A
+projection describes the observed workload and is not a battery rundown.
 
 JSON consumers can read `work_budget.screen_on`, `screen_off`,
 `screen_on_by_condition`, `screen_on_gauge_check`, `lowest_15min` and

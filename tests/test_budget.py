@@ -75,6 +75,63 @@ class BudgetTests(unittest.TestCase):
         self.assertAlmostEqual(b["target_w"], 2.7)
         self.assertNotIn("charge_limit", b)
 
+    def test_latest_discharge_separates_charge_cycles_and_preserves_unknown_time(self):
+        self.sample(540, energy=28)
+        self.sample(480, energy=27)
+        self.sample(420, energy=32, status="Charging")
+        self.sample(360, energy=34, screen="unknown")
+        self.sample(300, energy=33)
+        self.sample(240, energy=32)
+        self.sample(60, energy=32)
+        self.sample(0, energy=31)
+        self.db.conn.execute(
+            "INSERT INTO sleep_sessions(pre_ts,post_ts,duration_sec) VALUES (?,?,?)",
+            (self.now - 220, self.now - 100, 120),
+        )
+        span = self.report(power_profile="performance")["latest_discharge"]
+        self.assertEqual(span["start_ts"], self.now - 360)
+        self.assertEqual(span["gauge_drop_wh"], 3)
+        self.assertEqual(span["screen_time"]["on_sec"], 120)
+        self.assertEqual(span["screen_time"]["suspended_sec"], 120)
+        self.assertEqual(span["screen_time"]["unknown_sec"], 120)
+        self.assertEqual(self.report(minutes=1)["latest_discharge"]["gauge_drop_wh"], 1)
+        self.db.conn.execute("UPDATE samples SET energy_now_wh = 36 WHERE ts >= ?", (self.now - 60,))
+        self.assertEqual(self.report()["latest_discharge"]["start_ts"], self.now - 60)
+        self.db.conn.execute("UPDATE samples SET energy_full_wh = 51 WHERE ts = ?", (self.now,))
+        self.assertIsNone(self.report()["latest_discharge"])
+
+    def test_work_labels_merge_overlaps_clip_boundaries_and_exclude_locks_and_ac(self):
+        self.sample(300, 2, activity={"locked": False})
+        self.sample(240, 6, activity={"locked": False})
+        self.sample(180, 6, activity={"locked": False})
+        self.sample(120, 6, activity={"locked": True})
+        self.sample(60, 6, status="Charging", activity={"locked": False})
+        self.sample(0, 6, activity={"locked": False})
+        for start, end, tag in ((300, 0, "idle"), (270, 180, "work"), (210, 0, "work")):
+            self.db.save_run({"created_at": self.now - end, "started_at": self.now - start,
+                              "label": "example", "scenario": tag, "summary": {}, "environment": {}})
+        b = self.budget()["tagged_work"]
+        self.assertEqual(b["window_sec"], 270)
+        self.assertEqual(b["seconds"], 90)
+        self.assertAlmostEqual(b["wh"], (30 * 5 + 60 * 6) / 3600)
+        self.assertEqual(self.budget(minutes=4)["tagged_work"]["seconds"], 60)
+        self.assertEqual(self.budget(minutes=3)["tagged_work"]["seconds"], 0)
+        self.assertIn("Tagged work", format_report(self.report()))
+
+    def test_tagged_work_requires_known_lock_and_actual_measurement_times(self):
+        self.sample(120)
+        self.sample(60)
+        self.sample(0)
+        run = {"created_at": self.now, "label": "historical", "scenario": "work",
+               "summary": {"duration_sec": 120}, "environment": {}}
+        self.db.save_run(run)
+        self.assertEqual(self.budget()["tagged_work"]["window_sec"], 0)
+        self.db.save_run({**run, "started_at": self.now - 120})
+        work = self.budget()["tagged_work"]
+        self.assertEqual(work["window_sec"], 120)
+        self.assertEqual(work["seconds"], 0)
+        self.assertIsNone(work["mean_w"])
+
     def test_transitions_unknown_gaps_and_boot_are_unpriced(self):
         self.sample(720, 10)
         self.sample(660, 10, status="Charging")
@@ -159,6 +216,19 @@ class BudgetTests(unittest.TestCase):
         self.assertIsNone(self.budget()["screen_on_gauge_check"])
         self.db.conn.execute("UPDATE samples SET energy_full_wh = 50, energy_now_wh = 30 WHERE id = 6")
         self.assertIsNone(self.budget()["screen_on_gauge_check"])
+
+    def test_repeated_meter_needs_unchanged_energy_and_unbroken_screen_state(self):
+        self.sample(300, 7.54, energy=30)
+        self.sample(240, 7.54, energy=30)
+        self.sample(180, 7.54, energy=29)
+        self.sample(120, 7.54, energy=29, screen="off")
+        self.sample(60, 7.54, energy=29, screen="off")
+        self.assertEqual(self.budget()["longest_repeated_readings"], {})
+        self.sample(0, 7.54, energy=29, screen="off")
+        repeated = self.budget()["longest_repeated_readings"]
+        self.assertEqual(repeated["off"]["seconds"], 120)
+        self.assertIn("Short estimates may be stale", format_report(self.report()))
+        self.assertEqual(self.budget(boot=self.now - 30)["longest_repeated_readings"], {})
 
     def test_workload_rates_only_match_previous_full_pair_and_coverage(self):
         self.sample(270, 7)
