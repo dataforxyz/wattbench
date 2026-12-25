@@ -13,6 +13,7 @@ from .collectors import (
     compute_process_deltas,
     read_interrupts,
     read_proc_cpu_ticks,
+    read_proc_write_bytes,
 )
 
 
@@ -21,6 +22,7 @@ def analyze_snapshot(
     live_procs: list[dict[str, Any]] | None = None,
     lifetime_procs: list[dict[str, Any]] | None = None,
     irq_delta: dict[str, Any] | None = None,
+    live_writers: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Turn a hardware snapshot + optional activity deltas into prioritized findings."""
     findings: list[dict[str, str]] = []
@@ -192,17 +194,28 @@ def analyze_snapshot(
             "Verify browser/mpv actually uses hardware decode during video benchmarks.",
         )
 
-    # 10. Long-running background CPU hogs (e.g. v4l2-relayd!)
+    # 10. Separate an old CPU spike from an active drain.
     if lifetime_procs:
-        # Flag known daemon/background leaks or any long-lived process > 5% avg CPU
         for p in lifetime_procs:
-            if p["avg_cpu_pct"] >= 5.0:
+            live = p.get("live_cpu_pct")
+            if p["avg_cpu_pct"] >= 5.0 and (live is None or live >= 5.0):
                 add(
                     "WARN",
                     "daemon-leak",
                     f"Long-running `{p['comm']}` (PID {p['pid']}) averaged {p['avg_cpu_pct']:.1f}% CPU over {p['uptime_hours']:.1f}h",
-                    "Investigate whether this daemon can be switched to on-demand/socket activation or paused when idle.",
+                    "Check for sustained background activity during an idle window.",
                 )
+
+    # A short sample alone cannot distinguish a retry loop from a busy backup.
+    for p in live_writers or []:
+        if p["write_bytes_per_sec"] >= 10_000_000 and p["cpu_pct"] >= 25.0:
+            add(
+                "INFO",
+                "process-io",
+                f"`{p['comm']}` (PID {p['pid']}) used {p['cpu_pct']:.1f}% CPU and "
+                f"wrote {p['write_bytes_per_sec'] / 1e6:.1f} MB/s during the sample",
+                "Recheck with `wattbench doctor --window 30`. If unexpected, look for repeated errors or retries.",
+            )
 
     # 11. Watt budget table based on actual full battery capacity
     full_wh = bat.get("energy_full_wh") or 55.0
@@ -218,6 +231,7 @@ def analyze_snapshot(
         "snapshot": snap,
         "findings": findings,
         "live_procs": live_procs or [],
+        "live_writers": live_writers or [],
         "lifetime_procs": lifetime_procs or [],
         "irq_delta": irq_delta or {},
         "watt_budget": budget,
@@ -229,26 +243,44 @@ def run_doctor(
     root: Path = Path("/"),
     battery_name: str | None = None,
 ) -> dict[str, Any]:
-    """Collect a snapshot plus a short live CPU/IRQ sample window and analyze it."""
-    up_before, procs_before = read_proc_cpu_ticks(root)
-    irqs_before = read_interrupts(root)
+    """Collect a snapshot plus a short CPU, write and IRQ sample."""
+    # Bracket the I/O reads with process identities so PID reuse cannot
+    # attach a new process's write counter to an old one.
     t0 = time.monotonic()
+    _, procs_before = read_proc_cpu_ticks(root)
+    writes_before = read_proc_write_bytes(procs_before, root)
+    irqs_before = read_interrupts(root)
 
     if sample_window_sec > 0:
         time.sleep(sample_window_sec)
 
-    elapsed = time.monotonic() - t0
-    up_after, procs_after = read_proc_cpu_ticks(root)
     irqs_after = read_interrupts(root)
+    writes_after = read_proc_write_bytes(writes_before, root)
+    elapsed = time.monotonic() - t0 if sample_window_sec > 0 else 0.0
+    up_after, procs_after = read_proc_cpu_ticks(root)
 
     snap = collect_snapshot(root=root, battery_name=battery_name)
-    live_procs = compute_process_deltas(procs_before, procs_after, elapsed, limit=8)
+    # Match PID and start time before ranking. A writer can consume no CPU
+    # ticks in this window, and a lifetime leader may be idle now.
+    activity = compute_process_deltas(procs_before, procs_after, elapsed, limit=None, include_idle=True)
+    cpu = {p["pid"]: p["cpu_pct"] for p in activity}
+    writers = []
+    for p in activity:
+        pid = p["pid"]
+        if pid in writes_before and pid in writes_after:
+            delta = writes_after[pid] - writes_before[pid]
+            if delta > 0:
+                writers.append({**p, "write_bytes_per_sec": round(delta / elapsed)})
+    writers.sort(key=lambda p: p["write_bytes_per_sec"], reverse=True)
     lifetime_procs = compute_lifetime_heavy_processes(up_after, procs_after, limit=8)
+    for p in lifetime_procs:
+        p["live_cpu_pct"] = cpu.get(p["pid"])
     irq_delta = compute_interrupt_deltas(irqs_before, irqs_after, elapsed, limit=8)
 
     return analyze_snapshot(
         snap,
-        live_procs=live_procs,
+        live_procs=[p for p in activity if p["cpu_sec"] > 0][:8],
+        live_writers=writers[:8],
         lifetime_procs=lifetime_procs,
         irq_delta=irq_delta,
     )

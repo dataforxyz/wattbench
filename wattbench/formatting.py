@@ -97,10 +97,12 @@ def format_doctor(result: dict[str, Any], markdown: bool = False) -> str:
         lines.append("")
         lines.append("### Long-Running High-CPU Processes" if markdown else "Long-running high-CPU processes (>5m uptime):")
         for p in result["lifetime_procs"][:6]:
+            live = p.get("live_cpu_pct")
+            suffix = f" · {live:.1f}% now" if live is not None else ""
             if markdown:
-                lines.append(f"- `{p['comm']}` (PID {p['pid']}): **{p['avg_cpu_pct']:.1f}%** avg over {p['uptime_hours']:.1f}h")
+                lines.append(f"- `{p['comm']}` (PID {p['pid']}): **{p['avg_cpu_pct']:.1f}%** avg over {p['uptime_hours']:.1f}h{suffix}")
             else:
-                lines.append(f"  {p['comm']:<20s} PID {p['pid']:<8d} avg {p['avg_cpu_pct']:5.1f}% over {p['uptime_hours']:5.1f}h")
+                lines.append(f"  {p['comm']:<20s} PID {p['pid']:<8d} avg {p['avg_cpu_pct']:5.1f}% over {p['uptime_hours']:5.1f}h{suffix}")
 
     if result.get("live_procs"):
         lines.append("")
@@ -110,6 +112,15 @@ def format_doctor(result: dict[str, Any], markdown: bool = False) -> str:
                 lines.append(f"- `{p['comm']}` (PID {p['pid']}): {p['cpu_pct']:.1f}%")
             else:
                 lines.append(f"  {p['comm']:<20s} PID {p['pid']:<8d} {p['cpu_pct']:5.1f}%")
+
+    if result.get("live_writers"):
+        lines.append("")
+        lines.append("### Live storage writes (kernel accounting)" if markdown else "Live storage writes (kernel accounting)")
+        for p in result["live_writers"][:6]:
+            rate = p["write_bytes_per_sec"] / 1e6
+            speed = f"{rate:.2f}" if rate >= 0.01 else "<0.01"
+            name = f"- `{p['comm']}`" if markdown else f"  {p['comm']:<20s}"
+            lines.append(f"{name} (PID {p['pid']}) {speed} MB/s · {p['cpu_pct']:.1f}% CPU")
 
     if result.get("irq_delta", {}).get("top"):
         tot = result["irq_delta"].get("total_per_sec", 0.0)

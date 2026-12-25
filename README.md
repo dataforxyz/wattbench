@@ -116,6 +116,14 @@ python3 -m wattbench doctor
    sudo wattbench doctor
    ```
 
+   For a suspected retry loop, use `wattbench doctor --window 30`. Compare
+   lifetime CPU with current use and check the live writers. Rates use
+   Linux `/proc/<pid>/io` counters for processes visible at both ends of
+   the window. These measure writes attributed to an app, which can differ
+   from physical SSD traffic. Backups and builds can also produce bursts.
+   Only `doctor` reads these counters. The passive logger stores no process
+   I/O history.
+
 2. **Capture a clean baseline on battery** (fixed brightness, clean workspace):
    ```bash
    wattbench bench baseline-120hz --scenario idle --duration 120

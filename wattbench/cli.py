@@ -28,7 +28,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
     # doctor
     p_doc = sub.add_parser("doctor", help="Audit active power leaks, runtime PM, display, Wi-Fi, and runaway processes")
-    p_doc.add_argument("--window", type=float, default=2.0, help="Live CPU/IRQ sampling window in seconds (default: 2.0)")
+    p_doc.add_argument("--window", type=float, default=2.0, help="Live CPU, write and IRQ sampling window in seconds (default: 2.0)")
     p_doc.add_argument("--markdown", action="store_true", help="Output GitHub-ready Markdown")
     p_doc.add_argument("--json", action="store_true", help="Output raw JSON")
 

@@ -15,6 +15,7 @@ import shutil
 import socket
 import subprocess
 import time
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
@@ -724,12 +725,24 @@ def read_proc_cpu_ticks(root: Path = Path("/")) -> tuple[float, dict[int, tuple[
     return uptime_sec, procs
 
 
+def read_proc_write_bytes(pids: Iterable[int], root: Path = Path("/")) -> dict[int, int]:
+    """Read kernel-accounted storage writes where procfs permissions allow."""
+    counts: dict[int, int] = {}
+    for pid in pids:
+        data = _read_text(root / "proc" / str(pid) / "io")
+        if data and (match := re.search(r"^write_bytes:\s*([0-9]+)$", data, re.MULTILINE)):
+            counts[pid] = int(match[1])
+    return counts
+
+
 def compute_process_deltas(
     before: dict[int, tuple[str, int, int]],
     after: dict[int, tuple[str, int, int]],
     elapsed_sec: float,
     clk_tck: int | None = None,
-    limit: int = 10,
+    limit: int | None = 10,
+    *,
+    include_idle: bool = False,
 ) -> list[dict[str, Any]]:
     if elapsed_sec <= 0:
         return []
@@ -737,11 +750,10 @@ def compute_process_deltas(
     rows: list[dict[str, Any]] = []
     for pid, (comm, ticks_after, start_after) in after.items():
         prev = before.get(pid)
-        if prev and prev[2] == start_after:
-            dticks = ticks_after - prev[1]
-        else:
-            dticks = 0
-        if dticks <= 0:
+        if not prev or prev[2] != start_after:
+            continue
+        dticks = ticks_after - prev[1]
+        if dticks < 0 or (dticks == 0 and not include_idle):
             continue
         cpu_sec = dticks / hz
         cpu_pct = (cpu_sec / elapsed_sec) * 100.0
